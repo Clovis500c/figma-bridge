@@ -1,4 +1,6 @@
 // Lists the file's reusable design tokens: styles, variables and components.
+import { sourceColorCss } from "./color";
+import { shaderSummary } from "./shaders";
 import { localComponents, localStyles, localVariables, pageOf, round, toHex } from "./util";
 
 const ALL = ["colors", "text", "effects", "variables", "components"];
@@ -99,17 +101,38 @@ export async function getDesignSystem(p: any) {
     });
   }
 
+  // Opt-in: these lists come from Figma and libraries, not only from the file.
+  if (include.indexOf("shaders") !== -1) {
+    out.shaders = await shaderSummary();
+    counts.shaders = out.shaders.length;
+  }
+  if (include.indexOf("animations") !== -1) {
+    const m = (figma as any).motion;
+    const list: any[] = [];
+    try {
+      const styles: any[] = m && typeof m.figmaAnimationStyles === "function" ? m.figmaAnimationStyles() : [];
+      for (let i = 0; i < styles.length; i++) list.push({ name: String(styles[i].name).replace(/^motion\.preset_name\./, "").replace(/_/g, " "), kind: "figma", props: styles[i].props ? Object.keys(styles[i].props) : undefined });
+      if (typeof (figma as any).getLocalCustomAnimationStylesAsync === "function") {
+        const custom: any[] = await (figma as any).getLocalCustomAnimationStylesAsync();
+        for (let i = 0; i < custom.length; i++) list.push({ name: custom[i].name, kind: "custom" });
+      }
+    } catch (e) {}
+    out.animations = list;
+    counts.animations = list.length;
+  }
+
   out.counts = counts;
   out.usage =
     'In build specs: fill:"style:<color name>", textStyle:"style:<text name>", shadow:"style:<effect name>", ' +
-    'fill:"var:<variable>", gap/padding/radius:"var:<number variable>", {type:"instance", component:"<component name>", props:{...}}.';
+    'fill:"var:<variable>", gap/padding/radius:"var:<number variable>", {type:"instance", component:"<component name>", props:{...}, slots:{<slot>:[…]}}, ' +
+    'shader:"<shader>" or fill:{shader:"<shader>"} (include:["shaders"]), animation:"<style>" (include:["animations"]).';
   return out;
 }
 
 function paintValue(paints: readonly Paint[]): string {
   if (!paints.length) return "none";
   const p: any = paints[0];
-  if (p.type === "SOLID") return toHex(p.color, p.opacity);
+  if (p.type === "SOLID") return sourceColorCss(p.color && p.color.sourceColor, p.opacity) || toHex(p.color, p.opacity);
   if (p.type.indexOf("GRADIENT") === 0) {
     return (
       p.type.replace("GRADIENT_", "").toLowerCase() +
@@ -129,6 +152,12 @@ function variableValue(v: any, byId: { [id: string]: Variable }): any {
   if (v && typeof v === "object") {
     if (v.type === "VARIABLE_ALIAS") return "→ " + (byId[v.id] ? byId[v.id].name : v.id);
     if ("r" in v) return toHex(v);
+    if (v.color !== undefined) return (v.color.type === "VARIABLE_ALIAS" ? "→ " + (byId[v.color.id] ? byId[v.color.id].name : v.color.id) : toHex(v.color)) + (typeof v.opacity === "number" ? " @" + round(v.opacity * 100) + "%" : "");
+    if (v.easingFunctionCubicBezier) {
+      const b = v.easingFunctionCubicBezier;
+      return "cubic-bezier(" + [b.x1, b.y1, b.x2, b.y2].map(round).join(", ") + ")";
+    }
+    if (typeof v.type === "string") return v.type.toLowerCase();
   }
   return v;
 }

@@ -234,6 +234,7 @@ const RUN_SCRIPT_GUIDE = [
   "Rules: load fonts before editing text; pages load on demand (await figma.setCurrentPageAsync / getNodeByIdAsync); keep results small (ids and names, not whole nodes).",
   "Errors come back as {ok:false, error, line, stack}. A script cannot be interrupted: after CANCELLED or a timeout, check the file before retrying.",
   "Prefer build for new layouts: one declarative call instead of many imperative steps.",
+  "Recent Plugin API (2026) you may not know: componentNode.createSlot() / SlotNode; figma.listAvailableShaders() + importShaderById() and {type:'SHADER'} paints/effects; figma.motion.figmaAnimationStyles(), node.applyAnimationStyle(styleId, {duration}), node.timelines, exportAsync({format:'MP4'|'GIF'|'WEBM'}); fontName.variationSettings + figma.getFontFamilyVariationAxes(family); textWrapStyle 'BALANCE'|'PRETTY'; primaryAxisAlignItems 'SPACE_EVENLY'|'SPACE_AROUND'; layoutWrap on vertical frames; figma.util.rgba('oklch(…)') keeps sourceColor; node.transform3d / transformOrigin / scene3d (beta); NOISE, TEXTURE, GLASS and progressive blur effects; variables of type TIMING and EASING.",
 ];
 
 const NAMING_GUIDE = [
@@ -251,16 +252,18 @@ const ROBLOX_GUIDE = [
 
 /** Every node type and property: the build-spec guide. The tool description leaves out FigJam and Slides. */
 const BUILD_SPEC = `Create a whole layout in ONE call from a declarative spec. Fonts load automatically, icons are fetched, images loaded. Much faster and safer than run_script for new UI.
-Node: {type?, name?, ...props, children?: Node[]}. Name layers by role (Header, Card, CardList, Title, Description, PrimaryButton, Icon); unnamed layers get a role name (Container, Row, Card, Title, Label, Button, Icon, Divider…). type is inferred (text/spans→text, icon→icon, src→image, component→instance, variants→componentSet, else frame). Types: frame, component, componentSet, text, rect, ellipse, line, icon, image, svg, instance.
-FRAME: layout "row"|"column"|"grid" (auto-layout; omit for free positioning), gap (number|"auto"), padding (n | [v,h] | [t,r,b,l]), align (cross axis: start|center|end|baseline), justify (main axis: start|center|end|between), wrap, rowGap, clip. Frames have no fill unless set.
+Node: {type?, name?, ...props, children?: Node[]}. Name layers by role (Header, Card, CardList, Title, Description, PrimaryButton, Icon); unnamed layers get a role name (Container, Row, Card, Title, Label, Button, Icon, Divider…). type is inferred (text/spans→text, icon→icon, src→image, component→instance, variants→componentSet, else frame). Types: frame, component, componentSet, slot, text, rect, ellipse, line, icon, image, svg, instance.
+FRAME: layout "row"|"column"|"grid" (auto-layout; omit for free positioning), gap (number|"auto"), padding (n | [v,h] | [t,r,b,l]), align (cross axis: start|center|end|baseline), justify (main axis: start|center|end|between|evenly|around), wrap (rows and columns), rowGap, clip. Frames have no fill unless set.
 GRID: layout:"grid", columns (count | tracks like [200,"1fr","2fr","hug"]), rows (same; default: enough rows, hugging), columnGap, rowGap (or gap). Children: span:[rows,cols] or colSpan/rowSpan, cellAlign/cellValign. Give the grid a w for "fr" columns.
-SIZE: w / h: number (fixed) | "fill" (stretch inside an auto-layout parent) | "hug". Auto-layout frames hug by default. grow:true. absolute:true with x/y inside auto-layout; x/y for children of free frames.
-TEXT: text, font ("Inter" | "Inter:Bold"), weight (400|500|600|700 or style name), size, color, lineHeight (1.5 | 24 | "150%"), letterSpacing (px | "2%"), align (left|center|right|justify), case (upper|lower|title), decoration (underline|strike), maxLines, textStyle "style:Name". Give w:"fill" or a number to wrap text.
+SIZE: w / h: number (fixed) | "fill" (stretch inside an auto-layout parent) | "hug". Auto-layout frames hug by default. grow:true. minW/maxW/minH/maxH (auto-layout frames and their children). absolute:true with x/y inside auto-layout; x/y for children of free frames.
+TEXT: text, font ("Inter" | "Inter:Bold"), weight (400|500|600|700, a style name, or 550 on variable fonts), axes ({wdth:90, slnt:-10} on variable fonts, see list_fonts), size, color, lineHeight (1.5 | 24 | "150%"), letterSpacing (px | "2%"), align (left|center|right|justify), case (upper|lower|title), decoration (underline|strike), maxLines, textWrap (balance|pretty), textStyle "style:Name". Give w:"fill" or a number to wrap text.
 RICH TEXT: spans:[{text:"Read the "},{text:"docs",weight:600,color:"#0D99FF",link:"https://…"}] instead of text; a span may set font, weight, size, color, decoration, case, link.
-PAINT (fill, stroke, color): "#RRGGBB[AA]", "style:<paint style>", "var:<color variable>", {gradient:["#a","#b"], angle:90, type?:"radial"}, {image:"https://…"|path, fit:"fill"|"fit"|"crop"|"tile"}, null, or an array (last on top). stroke + strokeWidth (n | [t,r,b,l]) + strokeAlign (inside|center|outside) + strokeDash [dash,gap].
-EFFECTS: radius (n | [tl,tr,br,bl] | "var:x"), opacity, shadow (true | {x,y,blur,spread,color} | [...] | "style:Name"), blur, backgroundBlur, rotation, visible.
+PAINT (fill, stroke, color): "#RRGGBB[AA]", "oklch(0.62 0.19 255)", "color(display-p3 1 0.2 0.1)", "hsl(…)" (the color space is kept), "style:<paint style>", "var:<color variable>", {gradient:["#a","#b"], angle:90, type?:"radial"}, {image:"https://…"|path, fit:"fill"|"fit"|"crop"|"tile"}, {shader:"<shader>", props:{…}}, null, or an array (last on top). stroke + strokeWidth (n | [t,r,b,l]) + strokeAlign (inside|center|outside) + strokeDash [dash,gap].
+EFFECTS: radius (n | [tl,tr,br,bl] | "var:x"), opacity, shadow (true | {x,y,blur,spread,color} | [...] | "style:Name"), blur / backgroundBlur (n | progressive {radius, start, direction:"down"|"up"|"left"|"right"}), noise (true | {size, density, color, type:"mono"|"duo"|"multi"}), texture (true | {size, radius}), glass (true | {light, refraction, depth, dispersion, frost}), shader ("<shader>" | {name, props}: get_design_system include:["shaders"]), rotation, visible.
+3D (beta): rotateX/rotateY/rotateZ (degrees), translateZ, origin ("center" | ["50%","0%"]); perspective (px) and preserve3d on the parent frame. MOTION: animation:"<style>" | {style, duration, delay} (see the motion tool).
 ICON: {icon:"lucide:house", size:20, color:"#111"} (any Iconify set). IMAGE: {src:"C:/img.png" | "https://…", w, h, fit:"fill"|"fit"|"crop"|"tile"}. SVG: {svg:"<svg…>"}.
-INSTANCE: {component:"Button" | node id | library key, props:{Variant:"Primary", Label:"Buy"}, text:{"Label layer name":"Buy"}}.
+INSTANCE: {component:"Button" | node id | library key, props:{Variant:"Primary", Label:"Buy"}, text:{"Label layer name":"Buy"}, slots:{"Content":[…nodes]}}.
+SLOT: {type:"slot", name:"Content", layout, children (default content), min?, max?, stretch?} inside a component: a freeform area that instances fill with slots:{Content:[…]}.
 COMPONENT SET: {type:"componentSet", name:"Button", base:{shared frame spec}, variants:[{props:{Variant:"Primary",Size:"M"}, fill:"#0D99FF", children:[…]}, …], properties:{Label:"Button", "Show icon":{type:"boolean",default:true}, Icon:{type:"instance",default:"Icon/Star"}}}. One component per variant, combined as variants.
 On a layer inside a component: bind:"Label" links a text to a text property (created if missing); bind:{visible:"Show icon"} or {mainComponent:"Icon"} for the others. type:"component" takes properties too.
 PROTOTYPE: reactions:[{trigger:"click", action:"navigate", to:"Details", transition:"smart", duration:300}] on any layer (see the prototype tool).
@@ -437,7 +440,10 @@ server.registerTool(
       "The file's local color/text/effect styles, variables (with default-mode values) and components (with variant props). " +
       "Reuse them in build via \"style:Name\", \"var:Name\" and {component:\"Name\"}.",
     inputSchema: {
-      include: z.array(z.enum(["colors", "text", "effects", "variables", "components"])).optional().describe("Default: all"),
+      include: z
+        .array(z.enum(["colors", "text", "effects", "variables", "components", "shaders", "animations"]))
+        .optional()
+        .describe('Default: colors, text, effects, variables, components. "shaders" and "animations" (Motion styles) are opt-in'),
       limit: z.number().int().min(1).max(2000).optional().describe("Max items per list, default 300"),
     },
   },
@@ -564,6 +570,42 @@ server.registerTool(
       const content: Content[] = [{ type: "text", text: json(meta) }];
       if (returnImage) content.push({ type: "image", data: r.bytesB64, mimeType: ext === "jpg" ? "image/jpeg" : "image/png" });
       return { content };
+    }),
+);
+
+server.registerTool(
+  "motion",
+  {
+    title: "Animate layers with Figma Motion",
+    description:
+      "Figma Motion (Figma Design). action: styles (animation styles: Figma's own and the file's custom ones) | get (a layer's applied styles " +
+      "and timelines) | apply (style by name, optional duration/delay in seconds, props) | remove (appliedId, or every style) | duration " +
+      "(set the layer's timeline length) | export (the animated top-level frame as an mp4, gif or webm file). " +
+      'In build, animation:"Style name" or {style, duration, delay} applies a style while creating the layer.',
+    inputSchema: {
+      action: z.enum(["styles", "get", "apply", "remove", "duration", "export"]),
+      nodeId: z.string().optional().describe("Layer (default: the first selected layer); not needed for styles"),
+      style: z.string().optional().describe("apply: animation style name or id (from action:styles)"),
+      duration: z.number().min(0).max(600).optional().describe("Seconds: the style's duration (apply) or the timeline's length (duration)"),
+      delay: z.number().min(0).max(600).optional().describe("apply: offset on the timeline, in seconds"),
+      props: z.object({}).passthrough().optional().describe("apply: style properties (names from action:styles)"),
+      appliedId: z.string().optional().describe("remove: one applied style (from action:get); default: all"),
+      timelineId: z.string().optional().describe("duration: timeline id (default: the layer's first)"),
+      format: z.enum(["mp4", "gif", "webm"]).optional().describe("export: default mp4"),
+      fps: z.number().int().min(1).max(60).optional().describe("export: frames per second (mp4/webm: 12, 24, 30 or 60; gif: up to 30)"),
+      quality: z.enum(["low", "medium", "high"]).optional().describe("export: mp4/webm quality"),
+      width: z.number().int().min(16).max(4096).optional().describe("export: output width in pixels"),
+      loop: z.number().int().min(0).optional().describe("export gif: 0 loops forever, n loops n times"),
+    },
+  },
+  (args) =>
+    track("motion", `${args.action} ${args.nodeId ?? ""}`.trim(), async () => {
+      if (args.action !== "export") return ok(await bridge.request("motion", args, 60_000));
+      const r = await bridge.request<{ bytesB64: string; format: string; name: string; nodeId: string }>("motion", args, 300_000);
+      const bytes = Buffer.from(r.bytesB64, "base64");
+      const path = join(OUT_DIR, `${safeName(r.name)}-${safeName(r.nodeId)}-${Date.now()}.${r.format.toLowerCase()}`);
+      await writeFile(path, bytes);
+      return ok({ path, nodeId: r.nodeId, name: r.name, format: r.format, bytes: bytes.length });
     }),
 );
 
@@ -1011,7 +1053,9 @@ server.registerTool(
   "list_fonts",
   {
     title: "List available fonts",
-    description: "Fonts available in Figma, grouped by family with their styles. Use `filter` (case-insensitive substring of the family).",
+    description:
+      "Fonts available in Figma, grouped by family with their styles. Use `filter` (case-insensitive substring of the family): " +
+      "filtered results also list a variable font's axes (wght, wdth, slnt…), usable in build as weight:550 or axes:{wdth:90}.",
     inputSchema: {
       filter: z.string().optional(),
       limit: z.number().int().min(1).max(2000).optional().describe("Max families, default 100"),

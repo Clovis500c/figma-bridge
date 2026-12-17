@@ -1,6 +1,7 @@
 // Figma Bridge — plugin main thread.
 // Syntax stays ES2017 (no ?. ?? object spread or optional catch binding): the sandbox parser is conservative.
 import { annotate } from "./lib/annotate";
+import { motion } from "./lib/motion";
 import { audit } from "./lib/audit";
 import { build } from "./lib/build";
 import { checkpoint } from "./lib/checkpoint";
@@ -171,6 +172,7 @@ const HANDLERS: { [method: string]: Handler } = {
   wait_for_selection: waitForSelection,
   prototype: prototype,
   annotate: annotate,
+  motion: motion,
   export_tree: exportTree,
   node_info: nodeInfo,
   roblox_tree: robloxTree,
@@ -184,6 +186,7 @@ const HANDLERS: { [method: string]: Handler } = {
 const EDITORS: { [method: string]: string[] } = {
   prototype: ["figma"],
   annotate: ["figma", "dev"],
+  motion: ["figma"],
   design_tokens: ["figma", "slides"],
   export_tokens: ["figma", "slides", "dev"],
 };
@@ -563,10 +566,19 @@ async function listFonts(p: any) {
     families[f.family].push(f.style);
   }
   const limit = p.limit || 100;
+  // Variable fonts (Figma 1.138+): their axes, so build can use weight:550 or axes:{wdth:90}. Only for a filtered list.
+  const axesOf = typeof (figma as any).getFontFamilyVariationAxes === "function" && filter ? (figma as any).getFontFamilyVariationAxes : null;
   return {
     totalFamilies: order.length,
     families: order.slice(0, limit).map(function (family) {
-      return { family: family, styles: families[family] };
+      const out: any = { family: family, styles: families[family] };
+      if (axesOf) {
+        try {
+          const axes = axesOf(family);
+          if (axes && axes.length) out.axes = axes;
+        } catch (e) {}
+      }
+      return out;
     }),
   };
 }

@@ -9,7 +9,42 @@ interface Count {
   updated: number;
 }
 
-const TYPES: { [t: string]: VariableResolvedDataType } = { color: "COLOR", number: "FLOAT", string: "STRING", boolean: "BOOLEAN" };
+const TYPES: { [t: string]: VariableResolvedDataType } = {
+  color: "COLOR",
+  number: "FLOAT",
+  string: "STRING",
+  boolean: "BOOLEAN",
+  // Motion variables (Figma 1.133+). Durations arrive in ms; Figma stores seconds.
+  duration: "TIMING" as VariableResolvedDataType,
+  easing: "EASING" as VariableResolvedDataType,
+};
+
+const EASINGS: { [css: string]: string } = {
+  linear: "LINEAR",
+  "ease-in": "EASE_IN",
+  "ease-out": "EASE_OUT",
+  "ease-in-out": "EASE_IN_AND_OUT",
+  gentle: "GENTLE",
+  quick: "QUICK",
+  bouncy: "BOUNCY",
+  slow: "SLOW",
+  hold: "HOLD",
+};
+
+/** "ease-in", [x1, y1, x2, y2] or "cubic-bezier(…)" → a Motion easing value. */
+export function easingValue(raw: any): any {
+  const v = raw && typeof raw === "object" && !Array.isArray(raw) && raw.easing !== undefined ? raw.easing : raw;
+  let nums: number[] | null = Array.isArray(v) ? v.map(Number) : null;
+  if (!nums && typeof v === "string") {
+    const m = /^cubic-bezier\(([^)]*)\)$/.exec(v.trim());
+    if (m) nums = m[1].split(",").map(Number);
+    else if (EASINGS[v.trim().toLowerCase()]) return { type: EASINGS[v.trim().toLowerCase()] };
+  }
+  if (nums && nums.length === 4 && !nums.some(isNaN)) {
+    return { type: "CUSTOM_CUBIC_BEZIER", easingFunctionCubicBezier: { x1: nums[0], y1: nums[1], x2: nums[2], y2: nums[3] } };
+  }
+  throw new Error("expected an easing (ease-in, ease-out, ease-in-out, linear, gentle, quick, bouncy, slow or [x1, y1, x2, y2]), got " + JSON.stringify(raw));
+}
 
 function counter(): Count {
   return { created: 0, updated: 0 };
@@ -97,7 +132,14 @@ async function writeVariables(specs: any[], counts: any, warnings: string[]) {
       if (item.variable) continue;
       const type = item.spec.type ? TYPES[item.spec.type] : aliasTargetType(item.spec, item.collection.name, byName);
       if (!type) continue;
-      item.variable = figma.variables.createVariable(String(item.spec.name), item.collection, type);
+      try {
+        item.variable = figma.variables.createVariable(String(item.spec.name), item.collection, type);
+      } catch (e) {
+        // Older Figma: no Motion variable types. Durations stay numbers (ms); easings can't be stored.
+        if (item.spec.type !== "duration") throw e;
+        item.variable = figma.variables.createVariable(String(item.spec.name), item.collection, "FLOAT");
+        warnings.push('"' + item.spec.name + '": Figma has no timing variables here, created a number (ms)');
+      }
       index(item.variable, item.collection.name);
       counts.variables.created++;
       item.spec.created = true;
@@ -202,6 +244,11 @@ function toVariableValue(raw: any, v: Variable, collectionName: string, byName: 
       return Number(raw);
     case "BOOLEAN":
       return raw === true || raw === "true";
+    case "TIMING" as any:
+      if (typeof raw !== "number" && isNaN(Number(raw))) throw new Error("expected a duration in ms, got " + JSON.stringify(raw));
+      return Number(raw) / 1000;
+    case "EASING" as any:
+      return easingValue(raw);
     default:
       return String(raw);
   }

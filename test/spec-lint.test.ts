@@ -53,7 +53,7 @@ describe("lintSpec", () => {
       "spec: color only applies to text and icons: use fill for a frame background",
       "spec.children[0]: a text can't have children: they are ignored (wrap them in a frame)",
       'spec.children[1]: w: "320" read as 320 (numbers are px, without units)',
-      'spec.children[2]: justify: "space-around" not supported: use "between" or gap, ignored',
+      'spec.children[2]: justify: "space-around" read as "around"',
       'spec.children[3]: align: "stretch" not an align value: give the children w:"fill" (column) or h:"fill" (row), ignored',
     ]);
   });
@@ -70,7 +70,7 @@ describe("lintSpec", () => {
     expect(spec.shadow).toEqual({ y: 4, blur: 12, offset: 2, color: "#000000" });
     expect(warnings).toContain('spec: shadow: unknown property "offset" (x, y, blur, spread, color, inner)');
     expect(warnings).toContain('spec: stroke: unknown paint property "angel" (paints: "#hex", {gradient:[…], angle, type:"radial"}, {image, fit})');
-    expect(warnings).toContain('spec: stroke: "teal" is not a color: use "#RRGGBB[AA]", "style:Name" or "var:name"');
+    expect(warnings).toContain('spec: stroke: "teal" is not a color: use "#RRGGBB[AA]", oklch(…), "style:Name" or "var:name"');
   });
 
   test("one line per issue, however many layers share it", () => {

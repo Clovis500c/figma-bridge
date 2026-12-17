@@ -196,7 +196,7 @@ export function installFigma(opts: {
     n.name = extra.name ?? "";
     return n;
   };
-  const frameProps = () => ({ layoutMode: "NONE", children: [], clipsContent: false, layoutSizingHorizontal: "FIXED", layoutSizingVertical: "FIXED", primaryAxisSizingMode: "AUTO", counterAxisSizingMode: "AUTO" });
+  const frameProps = () => ({ layoutMode: "NONE", children: [], effects: [], clipsContent: false, layoutSizingHorizontal: "FIXED", layoutSizingVertical: "FIXED", primaryAxisSizingMode: "AUTO", counterAxisSizingMode: "AUTO" });
   /** Grid tracks follow their count, like Figma. */
   const gridify = (n: MockNode) => {
     for (const [count, sizes] of [["gridColumnCount", "gridColumnSizes"], ["gridRowCount", "gridRowSizes"]] as const) {

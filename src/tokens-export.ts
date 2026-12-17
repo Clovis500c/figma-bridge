@@ -13,7 +13,8 @@ export interface AliasRef {
 export type XValue = string | number | boolean | { alias: AliasRef };
 export interface XVariable {
   name: string;
-  type: "color" | "number" | "string" | "boolean";
+  /** duration: milliseconds; easing: a CSS timing function (Figma Motion variables). */
+  type: "color" | "number" | "string" | "boolean" | "duration" | "easing";
   values: Record<string, XValue>;
   description?: string;
   scopes?: string[];
@@ -223,6 +224,8 @@ class Model {
 
 function cssLiteral(v: XVariable, value: XValue): string | null {
   if (typeof value === "boolean") return null;
+  if (v.type === "duration") return `${num(Number(value))}ms`;
+  if (v.type === "easing") return String(value);
   if (typeof value === "number") return unitless(v) ? num(value) : `${num(value)}px`;
   if (v.type === "string" && category(v) === "fontFamily") return /^[\w-]+$/.test(String(value)) ? String(value) : quote(String(value));
   if (v.type === "string") return quote(String(value));
@@ -586,9 +589,23 @@ function toTs(model: Model): string {
 
 // ─── DTCG ───────────────────────────────────────────────────────────────────
 
+const NAMED_BEZIER: Record<string, number[]> = { linear: [0, 0, 1, 1], ease: [0.25, 0.1, 0.25, 1], "ease-in": [0.42, 0, 1, 1], "ease-out": [0, 0, 0.58, 1], "ease-in-out": [0.42, 0, 0.58, 1] };
+
+/** "cubic-bezier(a, b, c, d)" or a CSS keyword → DTCG's [x1, y1, x2, y2]. */
+function bezierArray(css: string): number[] | null {
+  const m = /^cubic-bezier\(([^)]*)\)$/.exec(css.trim());
+  if (m) {
+    const n = m[1]!.split(",").map(Number);
+    return n.length === 4 && n.every((x) => !isNaN(x)) ? n : null;
+  }
+  return NAMED_BEZIER[css.trim()] ?? null;
+}
+
 function dtcgType(v: XVariable): string {
   if (v.type === "color") return "color";
   if (v.type === "boolean") return "boolean";
+  if (v.type === "duration") return "duration";
+  if (v.type === "easing") return "cubicBezier";
   if (v.type === "string") return category(v) === "fontFamily" ? "fontFamily" : "string";
   if (category(v) === "fontWeight") return "fontWeight";
   return unitless(v) ? "number" : "dimension";
@@ -597,7 +614,16 @@ function dtcgType(v: XVariable): string {
 function toDtcg(model: Model): string {
   const out: Record<string, any> = {};
   const dtcgRef = (a: AliasRef) => `{${[a.collection, ...a.name.split("/")].join(".")}}`;
-  const literal = (v: XVariable, x: XValue) => (isAlias(x) ? dtcgRef(x.alias) : dtcgType(v) === "dimension" ? `${num(Number(x))}px` : x);
+  const literal = (v: XVariable, x: XValue) =>
+    isAlias(x)
+      ? dtcgRef(x.alias)
+      : dtcgType(v) === "dimension"
+        ? `${num(Number(x))}px`
+        : v.type === "duration"
+          ? `${num(Number(x))}ms`
+          : v.type === "easing"
+            ? bezierArray(String(x)) ?? x
+            : x;
   for (const c of model.data.collections) {
     const group: Record<string, any> = { $extensions: { "figma-bridge": { collection: true, modes: c.modes } } };
     for (const v of c.variables) {

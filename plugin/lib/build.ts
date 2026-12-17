@@ -8,13 +8,17 @@ import {
   isAutoLayout,
   loadFont,
   localComponents,
+  paintColor,
   parentFor,
+  parseColor,
   parseFont,
-  parseHex,
   place,
+  weightAxis,
 } from "./util";
 import { createCodeBlock, createConnector, createShape, createSlide, createSticky, createTable, requireEditor } from "./figjam";
+import { applyAnimation } from "./motion";
 import { applyBuildReactions } from "./prototype";
+import { layerShader, shaderPaint } from "./shaders";
 import { applyRoleNames } from "./roles";
 import { applyModes } from "./tokens";
 
@@ -35,6 +39,12 @@ interface Ctx {
   keys: { [key: string]: string };
   /** Layers created without a name: named after their role (Card, Title, Button…) once their children exist. */
   unnamed: { [id: string]: boolean };
+  /** Components being built, innermost last: slots attach to the innermost one. */
+  components: ComponentNode[];
+  /** Slot property keys of a component before its slot was created (slot node id → keys). */
+  slotKeys: { [id: string]: string[] };
+  /** Motion animation styles, applied at the end. */
+  animations: { node: SceneNode; spec: any; path: string }[];
   requestId?: string;
   total: number;
   lastProgress: number;
@@ -67,6 +77,9 @@ export async function build(p: any, _timeoutMs?: number, requestId?: string) {
     connectors: [],
     keys: {},
     unnamed: {},
+    components: [],
+    slotKeys: {},
+    animations: [],
     requestId: requestId,
     total: countNodes(roots),
     lastProgress: 0,
@@ -100,6 +113,14 @@ export async function build(p: any, _timeoutMs?: number, requestId?: string) {
     }
   }
   if (ctx.reactions.length) await applyBuildReactions(ctx.reactions, ctx.ids, ctx.warnings);
+  for (let i = 0; i < ctx.animations.length; i++) {
+    const a = ctx.animations[i];
+    try {
+      await applyAnimation(a.node, a.spec);
+    } catch (e) {
+      ctx.warnings.push(a.path + ": animation: " + ((e as Error).message || e));
+    }
+  }
   const connectors = await createConnectors(ctx);
   for (let i = 0; i < ctx.binds.length; i++) ctx.warnings.push(ctx.binds[i].path + ": bind needs a component or componentSet ancestor, ignored");
   if (p.select !== false && made.length && parent.type === "PAGE" && parent === figma.currentPage) {
@@ -125,11 +146,22 @@ function countNodes(list: any[]): number {
     if (!s || typeof s !== "object") continue;
     n++;
     if (Array.isArray(s.children)) n += countNodes(s.children);
+    const slots = slotLists(s);
+    for (let k = 0; k < slots.length; k++) n += countNodes(slots[k]);
     if (Array.isArray(s.variants)) {
       for (let k = 0; k < s.variants.length; k++) n += countNodes([Object.assign({}, s.base || {}, s.variants[k])]);
     }
   }
   return n;
+}
+
+/** The content lists of an instance's slots:{Name: spec | [specs]}. */
+function slotLists(s: any): any[][] {
+  if (!s || !s.slots || typeof s.slots !== "object" || Array.isArray(s.slots)) return [];
+  return Object.keys(s.slots).map(function (k) {
+    const v = s.slots[k];
+    return Array.isArray(v) ? v : v ? [v] : [];
+  });
 }
 
 /** "n / total layers" in the plugin UI, a few times per second. */
@@ -168,6 +200,9 @@ async function preloadFonts(roots: any[], ctx: Ctx) {
       }
     }
     if (Array.isArray(s.children)) s.children.forEach(walk);
+    slotLists(s).forEach(function (list) {
+      list.forEach(walk);
+    });
     if (Array.isArray(s.variants)) {
       for (let i = 0; i < s.variants.length; i++) walk(Object.assign({}, s.base || {}, s.variants[i], { type: "component" }));
     }
@@ -245,6 +280,9 @@ async function createNode(s: any, parent: BaseNode & ChildrenMixin, ctx: Ctx, pa
     case "component":
       node = type === "component" ? figma.createComponent() : figma.createFrame();
       break;
+    case "slot":
+      node = createSlot(ctx, path);
+      break;
     case "text":
       node = figma.createText();
       break;
@@ -287,11 +325,18 @@ async function createNode(s: any, parent: BaseNode & ChildrenMixin, ctx: Ctx, pa
   else if (type === "icon") node.name = "icon/" + s.icon;
   else if (NAMED_BY_ROLE.indexOf(type) !== -1) ctx.unnamed[node.id] = true;
 
-  if (type === "frame" || type === "component") await setupFrame(node as FrameNode, s, ctx, path);
+  if (type === "component") {
+    ctx.components.push(node as ComponentNode);
+    try {
+      await setupFrame(node as FrameNode, s, ctx, path);
+    } finally {
+      ctx.components.pop();
+    }
+  } else if (type === "frame" || type === "slot") await setupFrame(node as FrameNode, s, ctx, path);
   else if (type === "slide") await setupFrame(node as any, s, ctx, path, true);
   else if (type === "section") await setupSection(node as SectionNode, s, ctx, path);
   else if (type === "componentset") await setupLayout(node as ComponentSetNode, Object.assign({ layout: "row", wrap: true, gap: 16, padding: 16 }, s), ctx, path);
-  else if (type === "text") await setupText(node as TextNode, s, ctx);
+  else if (type === "text") await setupText(node as TextNode, s, ctx, path);
   else if (type === "image") await setupImage(node as RectangleNode, s, ctx, path);
   else if (type === "line") {
     (node as LineNode).resize(num(s.w, s.width, 100), 0);
@@ -300,6 +345,8 @@ async function createNode(s: any, parent: BaseNode & ChildrenMixin, ctx: Ctx, pa
     (node as RectangleNode).resize(100, 100);
   }
   if (type === "instance" && s.text && typeof s.text === "object") await overrideTexts(node as InstanceNode, s.text, ctx);
+  if (type === "instance" && s.slots) await fillSlots(node as InstanceNode, s.slots, ctx, path);
+  if (type === "slot") configureSlot(node, s, ctx, path);
 
   if (type === "componentset" && s.stroke === undefined) {
     const set = node as ComponentSetNode;
@@ -311,6 +358,9 @@ async function createNode(s: any, parent: BaseNode & ChildrenMixin, ctx: Ctx, pa
   else if (typeof s.opacity === "number") (node as any).opacity = s.opacity;
   if (type === "text" && Array.isArray(s.spans)) await applySpans(node as TextNode, s, ctx, path);
   if (FIXED_LOOK.indexOf(type) === -1 && type !== "section" && type !== "slide") applySize(node, s, parentAuto, type, ctx, path);
+  applyLimits(node, s, ctx, path);
+  apply3d(node, s, ctx, path);
+  if (s.animation) ctx.animations.push({ node: node, spec: s.animation, path: path });
   if (type === "component" && !s.variantOf) await addProperties(node as ComponentNode, s.properties, ctx.binds.splice(bindStart), ctx, path);
   if ((parent as any).layoutMode === "GRID") placeInGrid(node, s, ctx, path);
 
@@ -336,6 +386,165 @@ async function createNode(s: any, parent: BaseNode & ChildrenMixin, ctx: Ctx, pa
 
 /** Types that get a role name (Card, Title, Divider…) when the spec gives none. */
 const NAMED_BY_ROLE = ["frame", "component", "text", "rect", "ellipse", "line", "image", "svg"];
+
+// ─── Slots (components with freeform content areas) ─────────────────────────
+
+const SLOT_SETTINGS: { [key: string]: string } = {
+  min: "minChildren",
+  max: "maxChildren",
+  stretch: "stretchChildOnInsert",
+  emptyByDefault: "displayEmptyByDefault",
+  preferredOnly: "allowPreferredValuesOnly",
+};
+
+function slotPropertyKeys(owner: any): string[] {
+  try {
+    const defs = owner.componentPropertyDefinitions || {};
+    return Object.keys(defs).filter(function (k) {
+      return defs[k].type === "SLOT";
+    });
+  } catch (e) {
+    return [];
+  }
+}
+
+/** {type:"slot"} inside a component: a content area that instances fill freely. */
+function createSlot(ctx: Ctx, path: string): SceneNode {
+  const comp = ctx.components[ctx.components.length - 1];
+  if (!comp) throw codeError(path + ': a slot must be inside a component (type:"component" or a variant)', "BAD_ARGS");
+  if (typeof (comp as any).createSlot !== "function") throw codeError(path + ": slots need a newer Figma version", "UNSUPPORTED");
+  const before = slotPropertyKeys(comp);
+  const slot = (comp as any).createSlot() as SceneNode;
+  ctx.slotKeys[slot.id] = before;
+  return slot;
+}
+
+/** Names the slot's component property after the layer and applies min/max/stretch/preferred. */
+function configureSlot(node: SceneNode, s: any, ctx: Ctx, path: string) {
+  const comp: any = ctx.components[ctx.components.length - 1];
+  if (!comp) return;
+  const before = ctx.slotKeys[node.id] || [];
+  const refs: any = (node as any).componentPropertyReferences || {};
+  let key = "";
+  const refKeys = Object.keys(refs);
+  for (let i = 0; i < refKeys.length && !key; i++) if (slotPropertyKeys(comp).indexOf(refs[refKeys[i]]) !== -1) key = refs[refKeys[i]];
+  if (!key) {
+    const now = slotPropertyKeys(comp);
+    for (let i = 0; i < now.length && !key; i++) if (before.indexOf(now[i]) === -1) key = now[i];
+  }
+  const settings: any = {};
+  const names = Object.keys(SLOT_SETTINGS);
+  for (let i = 0; i < names.length; i++) if (s[names[i]] !== undefined) settings[SLOT_SETTINGS[names[i]]] = s[names[i]];
+  if (!key) {
+    if (Object.keys(settings).length) ctx.warnings.push(path + ": slot settings ignored (no slot property found on the component)");
+    return;
+  }
+  const edit: any = { name: node.name };
+  if (Object.keys(settings).length) edit.slotSettings = settings;
+  if (typeof s.description === "string") edit.description = s.description;
+  try {
+    comp.editComponentProperty(key, edit);
+  } catch (e) {
+    ctx.warnings.push(path + ": slot property: " + ((e as Error).message || e));
+  }
+}
+
+/** slots:{"Name": spec | [specs]} on an instance: replaces each slot's content. */
+async function fillSlots(inst: InstanceNode, slots: any, ctx: Ctx, path: string) {
+  const all = inst.findAll(function (n) {
+    return (n as any).type === "SLOT";
+  });
+  const names = Object.keys(slots);
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i];
+    let slot: any = null;
+    for (let k = 0; k < all.length && !slot; k++) if (all[k].name === name) slot = all[k];
+    for (let k = 0; k < all.length && !slot; k++) if (all[k].name.toLowerCase() === name.toLowerCase()) slot = all[k];
+    if (!slot) {
+      ctx.warnings.push(
+        path + '.slots: no slot "' + name + '" in instance "' + inst.name + '"' +
+          (all.length
+            ? " (slots: " +
+              all
+                .map(function (n) {
+                  return n.name;
+                })
+                .join(", ") +
+              ")"
+            : " (its component has no slot)"),
+      );
+      continue;
+    }
+    const kids = slot.children.slice();
+    for (let k = 0; k < kids.length; k++) kids[k].remove();
+    const list: any[] = Array.isArray(slots[name]) ? slots[name] : [slots[name]];
+    for (let k = 0; k < list.length; k++) {
+      try {
+        await createNode(list[k], slot, ctx, path + ".slots." + name + "[" + k + "]");
+      } catch (e) {
+        if ((e as any).code === "TOO_LARGE" || (e as any).code === "CANCELLED") throw e;
+        ctx.warnings.push(path + ".slots." + name + "[" + k + "]: " + ((e as Error).message || e));
+      }
+    }
+  }
+}
+
+// ─── Min/max sizes and 3D ───────────────────────────────────────────────────
+
+const LIMITS: { [key: string]: string } = { minW: "minWidth", maxW: "maxWidth", minH: "minHeight", maxH: "maxHeight" };
+
+function applyLimits(node: any, s: any, ctx: Ctx, path: string) {
+  const keys = Object.keys(LIMITS);
+  for (let i = 0; i < keys.length; i++) {
+    const v = s[keys[i]];
+    if (v === undefined) continue;
+    try {
+      node[LIMITS[keys[i]]] = v === null ? null : Number(v);
+    } catch (e) {
+      ctx.warnings.push(path + ": " + keys[i] + " needs an auto-layout frame or a child of one, ignored");
+    }
+  }
+}
+
+const THREE_D = ["rotateX", "rotateY", "rotateZ", "translateZ"];
+
+function originAxis(v: any): { unit: "PERCENT" | "PIXELS"; value: number } {
+  if (typeof v === "number") return { unit: "PIXELS", value: v };
+  const str = String(v).trim().toLowerCase();
+  const named: any = { left: 0, top: 0, center: 50, right: 100, bottom: 100 };
+  if (named[str] !== undefined) return { unit: "PERCENT", value: named[str] };
+  if (/%$/.test(str)) return { unit: "PERCENT", value: parseFloat(str) };
+  return { unit: "PIXELS", value: parseFloat(str) || 0 };
+}
+
+/** rotateX/Y/Z, translateZ, origin on a layer; perspective and preserve3d on its parent frame (Figma 1.142+, beta). */
+function apply3d(node: any, s: any, ctx: Ctx, path: string) {
+  const has = THREE_D.some(function (k) {
+    return typeof s[k] === "number";
+  });
+  try {
+    if (has) {
+      if (!("transform3d" in node)) throw new Error("not available on this layer or in this Figma version");
+      node.transform3d = {
+        type: "FIXED_ORDER",
+        translateZ: s.translateZ || 0,
+        rotateX: s.rotateX || 0,
+        rotateY: s.rotateY || 0,
+        rotateZ: s.rotateZ || 0,
+      };
+    }
+    if (s.origin !== undefined && "transformOrigin" in node) {
+      const o = Array.isArray(s.origin) ? s.origin : String(s.origin).split(/\s+/);
+      node.transformOrigin = { x: originAxis(o[0]), y: originAxis(o[1] === undefined ? o[0] : o[1]) };
+    }
+    if (typeof s.perspective === "number" || s.preserve3d !== undefined) {
+      if (!("scene3d" in node)) throw new Error("perspective and preserve3d go on a frame, component or instance");
+      node.scene3d = { perspective: typeof s.perspective === "number" ? s.perspective : 1000, preserve3d: !!s.preserve3d };
+    }
+  } catch (e) {
+    ctx.warnings.push(path + ": 3D transform: " + ((e as Error).message || e) + " (Figma 1.142+, beta)");
+  }
+}
 
 /** FigJam nodes with their own look (set when created): no generic fills, radius or resizing. */
 const FIXED_LOOK = ["sticky", "shape", "table", "codeblock"];
@@ -434,13 +643,26 @@ async function setupLayout(f: FrameNode | ComponentSetNode, s: any, ctx: Ctx, pa
       else await setNumber(f, "itemSpacing", s.gap);
     }
     if (s.padding !== undefined) await setPadding(f, s.padding);
-    const justify: any = { start: "MIN", center: "CENTER", end: "MAX", between: "SPACE_BETWEEN" };
+    const justify: any = { start: "MIN", center: "CENTER", end: "MAX", between: "SPACE_BETWEEN", evenly: "SPACE_EVENLY", around: "SPACE_AROUND" };
     const align: any = { start: "MIN", center: "CENTER", end: "MAX", baseline: "BASELINE" };
-    if (s.justify && justify[s.justify]) f.primaryAxisAlignItems = justify[s.justify];
+    if (s.justify && justify[s.justify]) {
+      try {
+        f.primaryAxisAlignItems = justify[s.justify];
+      } catch (e) {
+        // SPACE_EVENLY / SPACE_AROUND arrived in Figma 1.137.
+        f.primaryAxisAlignItems = "SPACE_BETWEEN";
+        ctx.warnings.push(path + ': justify "' + s.justify + '" needs a newer Figma version, used "between"');
+      }
+    }
     if (s.align && align[s.align]) f.counterAxisAlignItems = align[s.align];
-    if (s.wrap && mode === "HORIZONTAL") {
-      f.layoutWrap = "WRAP";
-      if (s.rowGap !== undefined) await setNumber(f, "counterAxisSpacing", s.rowGap);
+    if (s.wrap) {
+      try {
+        // Vertical wrap (columns that flow to the right) arrived in Figma 1.140.
+        f.layoutWrap = "WRAP";
+        if (s.rowGap !== undefined) await setNumber(f, "counterAxisSpacing", s.rowGap);
+      } catch (e) {
+        ctx.warnings.push(path + ": wrap on a column needs a newer Figma version, ignored");
+      }
     }
   } else if (s.w === undefined && s.width === undefined && s.size === undefined && (f as any).type !== "SLIDE") {
     f.resize(100, 100);
@@ -583,7 +805,31 @@ function placeInGrid(node: any, s: any, ctx: Ctx, path: string) {
   }
 }
 
-async function setupText(t: TextNode, s: any, ctx: Ctx) {
+/** Variable fonts: axes:{wght, wdth, slnt, opsz…} and in-between weights (weight:550). Figma 1.138+. */
+async function applyAxes(t: TextNode, s: any, ctx: Ctx, path: string) {
+  const axes: { [tag: string]: number } = {};
+  if (s.axes && typeof s.axes === "object") {
+    const tags = Object.keys(s.axes);
+    for (let i = 0; i < tags.length; i++) axes[tags[i]] = Number(s.axes[tags[i]]);
+  }
+  const w = weightAxis(s.weight);
+  if (w !== null && axes.wght === undefined) axes.wght = w;
+  if (!Object.keys(axes).length) return;
+  const current = t.fontName as FontName;
+  try {
+    t.fontName = { family: current.family, style: current.style, variationSettings: axes } as any;
+  } catch (e) {
+    let known: string[] | null = null;
+    try {
+      known = (figma as any).getFontFamilyVariationAxes(current.family);
+    } catch (err) {}
+    ctx.warnings.push(
+      path + ": font axes ignored: " + (known ? '"' + current.family + '" has axes ' + known.join(", ") : '"' + current.family + '" is not a variable font (or Figma is older than 1.138)'),
+    );
+  }
+}
+
+async function setupText(t: TextNode, s: any, ctx: Ctx, path: string) {
   const wanted = fontKey(s, ctx);
   t.fontName = ctx.fonts[wanted.family + ":" + wanted.style] || { family: "Inter", style: "Regular" };
   const spans: any[] = Array.isArray(s.spans) ? s.spans : [];
@@ -612,6 +858,15 @@ async function setupText(t: TextNode, s: any, ctx: Ctx) {
     t.textTruncation = "ENDING";
     t.maxLines = s.maxLines;
   }
+  const wraps: any = { auto: "AUTO", balance: "BALANCE", pretty: "PRETTY" };
+  if (s.textWrap && wraps[s.textWrap]) {
+    try {
+      (t as any).textWrapStyle = wraps[s.textWrap];
+    } catch (e) {
+      ctx.warnings.push(path + ": textWrap needs a newer Figma version, ignored");
+    }
+  }
+  await applyAxes(t, s, ctx, path);
   if (s.fill === undefined && s.color === undefined && !s.textStyle) t.fills = [solid(ctx.defaults.color)];
   if (s.textStyle) {
     const style = (await findStyle("text", stripPrefix(s.textStyle))) as TextStyle;
@@ -860,7 +1115,10 @@ async function applyVisuals(node: any, s: any, ctx: Ctx, type: string) {
     }
   }
   if (typeof s.opacity === "number") node.opacity = s.opacity;
-  if ("effects" in node && (s.shadow !== undefined || s.blur !== undefined)) {
+  const wantsEffects = EFFECT_KEYS.some(function (k) {
+    return s[k] !== undefined;
+  });
+  if ("effects" in node && wantsEffects) {
     if (typeof s.shadow === "string" && s.shadow.indexOf("style:") === 0) {
       const style = await findStyle("effect", stripPrefix(s.shadow));
       await node.setEffectStyleIdAsync(style.id);
@@ -868,18 +1126,102 @@ async function applyVisuals(node: any, s: any, ctx: Ctx, type: string) {
       const effects: Effect[] = [];
       const shadows = s.shadow === true ? [SHADOW_DEFAULT] : Array.isArray(s.shadow) ? s.shadow : s.shadow ? [s.shadow] : [];
       for (let i = 0; i < shadows.length; i++) effects.push(shadowEffect(shadows[i]));
-      if (typeof s.blur === "number") effects.push({ type: "LAYER_BLUR", radius: s.blur, visible: true } as Effect);
-      if (typeof s.backgroundBlur === "number") effects.push({ type: "BACKGROUND_BLUR", radius: s.backgroundBlur, visible: true } as Effect);
+      if (s.blur !== undefined && s.blur !== false) effects.push(blurEffect("LAYER_BLUR", s.blur));
+      if (s.backgroundBlur !== undefined && s.backgroundBlur !== false) effects.push(blurEffect("BACKGROUND_BLUR", s.backgroundBlur));
+      if (s.noise) effects.push(noiseEffect(s.noise));
+      if (s.texture) effects.push(textureEffect(s.texture));
+      if (s.glass) effects.push(glassEffect(s.glass));
+      if (s.shader) {
+        const sh = await layerShader(s.shader);
+        if (sh.effect) effects.push(sh.effect);
+        if (sh.paint && "fills" in node) node.fills = (node.fills === figma.mixed ? [] : node.fills).concat([sh.paint]);
+      }
       node.effects = effects;
     }
   }
 }
 
+/** Layer properties that become effects. */
+const EFFECT_KEYS = ["shadow", "blur", "backgroundBlur", "noise", "texture", "glass", "shader"];
+
+/** Direction of a progressive blur: where it starts (sharp) → where it ends (blurred). */
+const BLUR_DIRECTIONS: { [d: string]: [Vector, Vector] } = {
+  down: [{ x: 0.5, y: 0 }, { x: 0.5, y: 1 }],
+  up: [{ x: 0.5, y: 1 }, { x: 0.5, y: 0 }],
+  right: [{ x: 0, y: 0.5 }, { x: 1, y: 0.5 }],
+  left: [{ x: 1, y: 0.5 }, { x: 0, y: 0.5 }],
+};
+
+/** blur: 8 | {radius, start?, direction?: "down"|"up"|"left"|"right", from?:[x,y], to?:[x,y]} (progressive when start/direction/from is given). */
+export function blurEffect(type: "LAYER_BLUR" | "BACKGROUND_BLUR", v: any): Effect {
+  if (typeof v === "number") return { type: type, radius: v, visible: true } as Effect;
+  const o = v || {};
+  const radius = num(o.radius, o.end, 8);
+  const progressive = o.start !== undefined || o.direction !== undefined || Array.isArray(o.from);
+  if (!progressive) return { type: type, radius: radius, visible: true } as Effect;
+  const dir = BLUR_DIRECTIONS[String(o.direction || "down").toLowerCase()] || BLUR_DIRECTIONS.down;
+  const vec = function (p: any, fallback: Vector): Vector {
+    return Array.isArray(p) ? { x: Number(p[0]), y: Number(p[1]) } : fallback;
+  };
+  return {
+    type: type,
+    blurType: "PROGRESSIVE",
+    radius: radius,
+    startRadius: num(o.start, undefined, 0),
+    startOffset: vec(o.from, dir[0]),
+    endOffset: vec(o.to, dir[1]),
+    visible: true,
+  } as any;
+}
+
+/** noise: true | {size, density, color, opacity, type:"mono"|"duo"|"multi", color2}. */
+export function noiseEffect(v: any): Effect {
+  const o = v === true ? {} : v || {};
+  const type = String(o.type || "mono").toLowerCase();
+  const color = parseColor(o.color || "#00000040");
+  const effect: any = {
+    type: "NOISE",
+    noiseType: type === "duo" || type === "duotone" ? "DUOTONE" : type === "multi" || type === "multitone" ? "MULTITONE" : "MONOTONE",
+    color: color,
+    visible: true,
+    // No blendMode: Figma rejects it on NOISE effects, whatever the typings say.
+    noiseSize: num(o.size, undefined, 1),
+    density: num(o.density, undefined, 0.5),
+  };
+  if (effect.noiseType === "DUOTONE") effect.secondaryColor = parseColor(o.color2 || "#FFFFFF40");
+  if (effect.noiseType === "MULTITONE") effect.opacity = num(o.opacity, undefined, 0.25);
+  return effect as Effect;
+}
+
+/** texture: true | {size, radius, clip}. */
+export function textureEffect(v: any): Effect {
+  const o = v === true ? {} : v || {};
+  return { type: "TEXTURE", visible: true, noiseSize: num(o.size, undefined, 2), radius: num(o.radius, undefined, 4), clipToShape: o.clip !== false } as any;
+}
+
+/** glass: true | {light, angle, refraction, depth, dispersion, frost} (light/refraction/dispersion 0–1, depth ≥ 1). */
+export function glassEffect(v: any): Effect {
+  const o = v === true ? {} : v || {};
+  const unit = function (x: any, fallback: number) {
+    return Math.max(0, Math.min(1, num(x, undefined, fallback)));
+  };
+  return {
+    type: "GLASS",
+    visible: true,
+    lightIntensity: unit(o.light, 0.5),
+    lightAngle: num(o.angle, undefined, -45),
+    refraction: unit(o.refraction, 0.5),
+    depth: Math.max(1, num(o.depth, undefined, 20)),
+    dispersion: unit(o.dispersion, 0),
+    radius: num(o.frost, o.radius, 4),
+  } as any;
+}
+
 export function shadowEffect(sh: any): Effect {
-  const c = parseHex(sh.color || SHADOW_DEFAULT.color);
+  const c = parseColor(sh.color || SHADOW_DEFAULT.color);
   return {
     type: sh.inner ? "INNER_SHADOW" : "DROP_SHADOW",
-    color: { r: c.r, g: c.g, b: c.b, a: c.a },
+    color: c,
     offset: { x: num(sh.x, undefined, 0), y: num(sh.y, undefined, 4) },
     radius: num(sh.blur, undefined, 16),
     spread: num(sh.spread, undefined, 0),
@@ -892,9 +1234,10 @@ export function stripPrefix(v: string): string {
   return String(v).replace(/^(style|var):/, "");
 }
 
-function solid(hex: string): SolidPaint {
-  const c = parseHex(hex);
-  return { type: "SOLID", color: { r: c.r, g: c.g, b: c.b }, opacity: c.a };
+/** A solid paint from any color string (hex, rgb(), hsl(), oklch(), color(display-p3 …)). */
+function solid(color: string): SolidPaint {
+  const c = parseColor(color);
+  return { type: "SOLID", color: paintColor(c), opacity: c.a };
 }
 
 /** "#hex", "style:Name", "var:Name", {gradient:[...], angle}, {image, fit}, Paint objects, null / "none", or an array of these. */
@@ -925,8 +1268,7 @@ export async function toPaint(v: any, images?: { [key: string]: Uint8Array }): P
     const stops = v.gradient.map(function (c: any, i: number, all: any[]) {
       const hex = typeof c === "string" ? c : c.color;
       const pos = typeof c === "object" && typeof c.at === "number" ? c.at : all.length === 1 ? 0 : i / (all.length - 1);
-      const rgba = parseHex(hex);
-      return { position: pos, color: { r: rgba.r, g: rgba.g, b: rgba.b, a: rgba.a } };
+      return { position: pos, color: parseColor(hex) };
     });
     const radial = v.type === "radial";
     const a = ((typeof v.angle === "number" ? v.angle : 90) * Math.PI) / 180;
@@ -951,6 +1293,7 @@ export async function toPaint(v: any, images?: { [key: string]: Uint8Array }): P
     if (typeof v.opacity === "number") return Object.assign({}, paint, { opacity: v.opacity });
     return paint;
   }
+  if (v && v.shader !== undefined) return shaderPaint(v);
   if (v && typeof v.type === "string") return v as Paint;
   throw codeError("Invalid paint: " + JSON.stringify(v), "BAD_ARGS");
 }

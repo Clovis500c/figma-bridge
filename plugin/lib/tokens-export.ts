@@ -3,7 +3,17 @@
 // SCSS or TypeScript.
 import { localStyles, round, toHex } from "./util";
 
-const TYPES: { [t: string]: string } = { COLOR: "color", FLOAT: "number", STRING: "string", BOOLEAN: "boolean" };
+const TYPES: { [t: string]: string } = { COLOR: "color", FLOAT: "number", STRING: "string", BOOLEAN: "boolean", TIMING: "duration", EASING: "easing" };
+
+const EASING_CSS: { [t: string]: string } = { LINEAR: "linear", EASE_IN: "ease-in", EASE_OUT: "ease-out", EASE_IN_AND_OUT: "ease-in-out" };
+
+/** A Motion easing as CSS: a keyword or cubic-bezier(); springs get their closest curve name. */
+function easingCss(e: any): string {
+  if (!e || typeof e !== "object") return "ease";
+  const b = e.easingFunctionCubicBezier;
+  if (b) return "cubic-bezier(" + [b.x1, b.y1, b.x2, b.y2].map(round).join(", ") + ")";
+  return EASING_CSS[e.type] || "ease";
+}
 
 export async function exportTokens(p: any) {
   const only: string[] | null = Array.isArray(p.collections) && p.collections.length ? p.collections : null;
@@ -42,8 +52,15 @@ export async function exportTokens(p: any) {
 
   const value = async function (raw: any, type: string): Promise<any> {
     if (raw && typeof raw === "object" && raw.type === "VARIABLE_ALIAS") return aliasOf(raw.id);
-    if (type === "COLOR" && raw && typeof raw === "object") return toHex(raw);
+    if (type === "COLOR" && raw && typeof raw === "object" && raw.color === undefined) return toHex(raw);
     if (type === "FLOAT") return round(Number(raw));
+    if (type === "TIMING") return round(Number(raw) * 1000);
+    if (type === "EASING") return easingCss(raw);
+    // Composed color (a color with a separate opacity, Figma 1.139): the color, with its opacity when it is a number.
+    if (type === "COLOR" && raw && typeof raw === "object" && raw.color !== undefined) {
+      if (raw.color && raw.color.type === "VARIABLE_ALIAS") return aliasOf(raw.color.id);
+      return toHex(raw.color, typeof raw.opacity === "number" ? raw.opacity : undefined);
+    }
     return raw;
   };
 

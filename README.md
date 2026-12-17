@@ -21,6 +21,7 @@ and any other MCP client.
 ## Features
 
 - **Build whole layouts in one call** from a JSON spec: auto-layout and grid, rich text, icons, images, component sets with variants and properties, prototype links, and professional layer names (Header, Card, Title, PrimaryButton) ([naming](docs/naming.md)). The spec is checked first: CSS habits (`borderRadius`, `"16px"`, `rgb()`, `"100%"`) are converted and unknown properties come back as warnings with the right name, so nothing is silently ignored.
+- **Figma's 2026 features in the spec**: component slots (and filling them in instances), Motion animation styles with MP4/GIF/WEBM export, shaders, noise/texture/glass effects and progressive blur, OKLCH and Display P3 colors that keep their color space, variable font axes, balanced text wrap, `space-evenly`/`space-around`, min/max sizes and 3D transforms. `export_code` and token export carry them through (CSS `text-wrap`, `font-variation-settings`, 3D `transform`, `cubic-bezier()` and duration tokens).
 - **Import any website or HTML** as editable auto-layout frames, one per viewport ([details](docs/import-web.md)).
 - **Round-trip the design system**: write variables with Light/Dark modes and styles from JSON, W3C tokens or Tailwind; export them to DTCG, CSS, Tailwind v3/v4, SCSS or TypeScript ([details](docs/design-system.md)).
 - **Score and fix design system health**: token coverage, contrast, text styles, detached instances, duplicates, naming, with safe automatic fixes.
@@ -153,7 +154,8 @@ To reopen the plugin later, use **Ctrl+Alt+P** or the **Figma Bridge** button in
 
 | Tool | Purpose |
 |---|---|
-| `build` | Create a layout in one call: grid, rich text, variants, reactions; FigJam boards and diagrams; slides |
+| `build` | Create a layout in one call: grid, rich text, variants, slots, effects, shaders, animations, reactions; FigJam boards and diagrams; slides |
+| `motion` | Figma Motion: list animation styles, apply or remove them, set timeline length, export the animation to MP4, GIF or WEBM |
 | `import_web` | Rebuild a website or HTML as editable layers, one frame per viewport |
 | `run_script` | Run any Figma Plugin API code |
 | `describe` | Compact outline of existing layers |

@@ -1,4 +1,5 @@
 // Compact, token-cheap outline of a node tree: one line per layer.
+import { sourceColorCss } from "./color";
 import { getNode, isAutoLayout, round, styleName, toHex } from "./util";
 
 export async function describe(p: any) {
@@ -61,11 +62,12 @@ async function line(n: any): Promise<string> {
   if (n.type === "TEXT") {
     const text = n.characters.length > 80 ? n.characters.slice(0, 77) + "…" : n.characters;
     parts.push(JSON.stringify(text));
-    if (n.fontName !== figma.mixed) parts.push(n.fontName.family + " " + n.fontName.style);
+    if (n.fontName !== figma.mixed) parts.push(n.fontName.family + " " + n.fontName.style + axesText(n.fontName));
     else parts.push("mixed fonts");
     if (n.fontSize !== figma.mixed) parts.push(String(round(n.fontSize)) + "px");
     const lh = n.lineHeight;
     if (lh !== figma.mixed && lh.unit !== "AUTO") parts.push("lh:" + round(lh.value) + (lh.unit === "PERCENT" ? "%" : "px"));
+    if (n.textWrapStyle && n.textWrapStyle !== figma.mixed && n.textWrapStyle !== "AUTO") parts.push("textWrap:" + String(n.textWrapStyle).toLowerCase());
     const ts = await styleName(n.textStyleId);
     if (ts) parts.push("textStyle:" + JSON.stringify(ts));
   }
@@ -88,7 +90,8 @@ async function line(n: any): Promise<string> {
           ? JSON.stringify(es)
           : n.effects
               .map(function (e: Effect) {
-                return e.type.toLowerCase().replace("_shadow", "-shadow").replace("layer_", "").replace("background_", "bg-");
+                const name = e.type.toLowerCase().replace("_shadow", "-shadow").replace("layer_", "").replace("background_", "bg-");
+                return (e as any).blurType === "PROGRESSIVE" ? name + "(progressive)" : name;
               })
               .join("+")),
     );
@@ -129,6 +132,41 @@ async function line(n: any): Promise<string> {
         "}",
     );
   }
+  const limits = ["minWidth", "maxWidth", "minHeight", "maxHeight"].filter(function (k) {
+    return typeof n[k] === "number";
+  });
+  if (limits.length) {
+    parts.push(
+      limits
+        .map(function (k) {
+          return k.replace("Width", "W").replace("Height", "H") + ":" + round(n[k]);
+        })
+        .join(" "),
+    );
+  }
+  const t3 = threeD(n);
+  if (t3) parts.push(t3);
+  if (n.type === "SLOT") {
+    try {
+      if (n.limitViolations && n.limitViolations.length) parts.push("slot-violations:" + n.limitViolations.join(",").toLowerCase());
+    } catch (e) {}
+  }
+  if (n.type === "COMPONENT" || n.type === "COMPONENT_SET") {
+    try {
+      const defs = n.componentPropertyDefinitions;
+      const slots = Object.keys(defs).filter(function (k) {
+        return defs[k].type === "SLOT";
+      });
+      if (slots.length) parts.push("slots:" + slots.map(function (k) {
+        return k.split("#")[0];
+      }).join(","));
+    } catch (e) {}
+  }
+  try {
+    if (n.animationStyles && n.animationStyles.length) parts.push("anim:" + n.animationStyles.map(function (a: any) {
+      return JSON.stringify(String(a.name).replace(/^motion\.preset_name\./, "").replace(/_/g, " "));
+    }).join(","));
+  } catch (e) {}
   if (n.boundVariables && Object.keys(n.boundVariables).length) parts.push("vars:" + Object.keys(n.boundVariables).join(","));
   return parts.join(" ");
 }
@@ -145,7 +183,7 @@ function layoutText(n: any): string {
   if (pad[0] || pad[1] || pad[2] || pad[3]) {
     out.push("pad:" + (pad[0] === pad[2] && pad[1] === pad[3] ? (pad[0] === pad[1] ? pad[0] : pad[0] + "," + pad[1]) : pad.join(",")));
   }
-  const names: any = { MIN: "start", CENTER: "center", MAX: "end", BASELINE: "baseline" };
+  const names: any = { MIN: "start", CENTER: "center", MAX: "end", BASELINE: "baseline", SPACE_EVENLY: "evenly", SPACE_AROUND: "around" };
   if (n.primaryAxisAlignItems !== "MIN" && n.primaryAxisAlignItems !== "SPACE_BETWEEN") out.push("justify:" + names[n.primaryAxisAlignItems]);
   if (n.counterAxisAlignItems !== "MIN") out.push("align:" + names[n.counterAxisAlignItems]);
   if (n.layoutWrap === "WRAP") out.push("wrap");
@@ -166,7 +204,7 @@ async function paintsText(n: any, field: string, styleField: string): Promise<st
     .map(function (p: any) {
       if (p.type === "SOLID") {
         const bound = p.boundVariables && p.boundVariables.color ? "var" : "";
-        return (bound ? bound + ":" : "") + toHex(p.color, p.opacity);
+        return (bound ? bound + ":" : "") + (sourceColorCss(p.color && p.color.sourceColor, p.opacity) || toHex(p.color, p.opacity));
       }
       if (p.type === "IMAGE") return "image(" + String(p.scaleMode).toLowerCase() + ")";
       if (p.type.indexOf("GRADIENT") === 0) {
@@ -174,7 +212,36 @@ async function paintsText(n: any, field: string, styleField: string): Promise<st
           return toHex(s.color);
         }).join(",") + ")";
       }
+      if (p.type === "SHADER") return "shader";
       return p.type.toLowerCase();
     })
     .join("+");
+}
+
+function axesText(f: any): string {
+  const v = f && f.variationSettings;
+  if (!v) return "";
+  const tags = Object.keys(v);
+  return tags.length ? " {" + tags.map(function (t) {
+    return t + ":" + round(v[t]);
+  }).join(",") + "}" : "";
+}
+
+/** "3d:rx30,ry-15,tz20" and "perspective:800 preserve3d" (Figma 1.142+). */
+function threeD(n: any): string {
+  const out: string[] = [];
+  try {
+    const t = n.transform3d;
+    if (t && t.type === "FIXED_ORDER") {
+      const bits: string[] = [];
+      if (t.rotateX) bits.push("rx" + round(t.rotateX));
+      if (t.rotateY) bits.push("ry" + round(t.rotateY));
+      if (t.rotateZ) bits.push("rz" + round(t.rotateZ));
+      if (t.translateZ) bits.push("tz" + round(t.translateZ));
+      if (bits.length) out.push("3d:" + bits.join(","));
+    } else if (t && t.type === "FREEFORM") out.push("3d:freeform");
+    const sc = n.scene3d;
+    if (sc) out.push("perspective:" + round(sc.perspective) + (sc.preserve3d ? " preserve3d" : ""));
+  } catch (e) {}
+  return out.join(" ");
 }

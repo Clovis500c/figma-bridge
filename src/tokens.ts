@@ -1,11 +1,12 @@
 // Normalizes design tokens (simple JSON, W3C design tokens, Tailwind theme) into the
 // flat shape the plugin writes: collections of variables with per-mode values, plus styles.
 
-export type TokenValue = string | number | boolean | { alias: string };
+export type TokenValue = string | number | boolean | { alias: string } | { easing: string | number[] };
 
 export interface VariableSpec {
   name: string;
-  type?: "color" | "number" | "string" | "boolean";
+  /** duration: milliseconds, created as a Motion timing variable (seconds) when Figma supports it; easing: a Motion easing. */
+  type?: "color" | "number" | "string" | "boolean" | "duration" | "easing";
   /** Values by mode name; "*" applies to every mode of the collection. */
   values: Record<string, TokenValue>;
   description?: string;
@@ -330,7 +331,11 @@ function fromW3c(input: Obj, opts: NormalizeOptions): TokenSet {
         case "fontWeight":
           return typeof v === "number" ? v : typeof v === "string" ? v : null;
         case "duration":
+          if (typeof v === "string" && /^[\d.]+s$/.test(v.trim())) return parseFloat(v) * 1000;
           return dimension(typeof v === "string" ? v.replace(/ms$/, "") : isObj(v) ? (v.unit === "s" ? v.value * 1000 : v.value) : v);
+        case "cubicBezier":
+          if (Array.isArray(v) && v.length === 4 && v.every((x) => typeof x === "number")) return { easing: v as number[] };
+          return typeof v === "string" ? { easing: v } : null;
         case "fontFamily":
           return Array.isArray(v) ? String(v[0]) : typeof v === "string" ? v : null;
         case "boolean":
@@ -386,7 +391,7 @@ function fromW3c(input: Obj, opts: NormalizeOptions): TokenSet {
       styles.colors.push({ name, value: { gradient: stops, ...angle }, description: t.description });
       continue;
     }
-    if (["border", "transition", "cubicBezier", "strokeStyle"].includes(t.type)) {
+    if (["border", "transition", "strokeStyle"].includes(t.type)) {
       warnings.push(`${name}: $type "${t.type}" has no Figma equivalent, skipped`);
       continue;
     }
@@ -412,7 +417,17 @@ function fromW3c(input: Obj, opts: NormalizeOptions): TokenSet {
       continue;
     }
     const type =
-      t.type === "color" ? "color" : t.type === "boolean" ? "boolean" : t.type === "string" || t.type === "fontFamily" ? "string" : inferType(Object.values(values));
+      t.type === "color"
+        ? "color"
+        : t.type === "boolean"
+          ? "boolean"
+          : t.type === "string" || t.type === "fontFamily"
+            ? "string"
+            : t.type === "duration"
+              ? "duration"
+              : t.type === "cubicBezier"
+                ? "easing"
+                : inferType(Object.values(values));
     const scopes = Array.isArray(t.bridge?.scopes) ? t.bridge.scopes.map(String) : undefined;
     target.variables.push({ name, type, values, description: t.description, ...(scopes ? { scopes } : {}) });
   }

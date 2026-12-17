@@ -1,6 +1,8 @@
 // Shared helpers for the plugin main thread.
 // Syntax stays ES2017 (no ?. ?? object spread or optional catch binding): the sandbox parser is conservative.
 
+import { parseCssColor } from "./color";
+
 export function round(n: number): number {
   return Math.round(n * 100) / 100;
 }
@@ -45,6 +47,37 @@ export function parseHex(hex: string): RGBA {
     return parseInt(h.slice(i, i + 2), 16) / 255;
   };
   return { r: n(0), g: n(2), b: n(4), a: h.length === 8 ? n(6) : 1 };
+}
+
+/**
+ * Any color string build accepts: hex, rgb(), hsl(), oklch(), oklab(), color(display-p3 …).
+ * Non-hex colors go through figma.util.rgba, which keeps the original color space as `sourceColor`
+ * (Figma 1.141+); older Figma versions get the sRGB projection.
+ */
+export function parseColor(input: string): RGBA {
+  const s = String(input).trim();
+  if (/^#?[0-9a-f]{3,8}$/i.test(s)) return parseHex(s);
+  const util: any = typeof figma !== "undefined" && (figma as any).util;
+  const parsed = parseCssColor(s);
+  if (util && typeof util.rgba === "function") {
+    try {
+      return util.rgba(s);
+    } catch (e) {}
+    if (parsed) {
+      try {
+        return util.rgba(parsed.source, parsed.alpha);
+      } catch (e) {}
+    }
+  }
+  if (parsed) return { r: parsed.rgb.r, g: parsed.rgb.g, b: parsed.rgb.b, a: parsed.alpha };
+  throw codeError('Invalid color: "' + input + '" (use "#RRGGBB[AA]", rgb(), hsl(), oklch(), oklab(), color(display-p3 …), "style:Name" or "var:name")', "BAD_ARGS");
+}
+
+/** An RGBA (from parseColor) as a paint color: r/g/b plus its sourceColor, without the alpha. */
+export function paintColor(c: RGBA): RGB {
+  const out: any = { r: c.r, g: c.g, b: c.b };
+  if ((c as any).sourceColor) out.sourceColor = (c as any).sourceColor;
+  return out;
 }
 
 export function toHex(c: RGB | RGBA, opacity?: number): string {
@@ -173,8 +206,19 @@ export function parseFont(font: any, weight?: any, fallbackFamily?: string): Fon
     family = font.family;
     style = font.style || "Regular";
   }
-  if (weight !== undefined && weight !== null) style = WEIGHTS[String(weight)] || String(weight);
+  if (weight !== undefined && weight !== null) {
+    const axis = weightAxis(weight);
+    style = WEIGHTS[String(weight)] || (axis !== null ? WEIGHTS[String(Math.min(900, Math.max(100, Math.round(axis / 100) * 100)))] : String(weight));
+  }
   return { family: family, style: style };
+}
+
+/** A numeric weight between the named ones (550, 450): the exact value for a variable font's wght axis. */
+export function weightAxis(weight: any): number | null {
+  if (weight === undefined || weight === null || weight === "") return null;
+  const n = Number(weight);
+  if (isNaN(n) || WEIGHTS[String(n)]) return null;
+  return n >= 1 && n <= 1000 ? n : null;
 }
 
 const fontLoads: { [key: string]: Promise<void> } = {};

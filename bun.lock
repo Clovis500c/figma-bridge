@@ -5,7 +5,7 @@
     "": {
       "name": "figma-bridge",
       "devDependencies": {
-        "@figma/plugin-typings": "^1.139.0",
+        "@figma/plugin-typings": "^1.143.0",
         "@modelcontextprotocol/sdk": "^1.31.0",
         "@types/bun": "^1.4.2",
         "@types/luaparse": "^0.2.13",
@@ -22,7 +22,7 @@
     },
   },
   "packages": {
-    "@figma/plugin-typings": ["@figma/plugin-typings@1.140.0", "", {}, "sha512-xo2yz7QqaK0uHCowOmoqmT2SRKSIgSW00T1DxRTtB8/JSWzr8f800LSxFyp0LuSGd9OiiDC3TCI2payahrKP7g=="],
+    "@figma/plugin-typings": ["@figma/plugin-typings@1.143.0", "", {}, "sha512-7oP0XwTiuAuQPRNmuPX4PeRP5fjLMnRZ6Ed7Ybr61JoW9Os04Eml/XqYE3kyvohcFQfYXsRK5sqCLaKzc8qnZg=="],
 
     "@hono/node-server": ["@hono/node-server@2.1.3", "", { "peerDependencies": { "hono": "^4" } }, "sha512-TA//nWMqPhbfdfneACk6t5a9eqbS9lABEPyKn0/xZTah3H3U2XaVg85rJFl0/Fyit0I552YDHgXGVSf3GwqbUw=="],
 

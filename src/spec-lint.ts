@@ -11,6 +11,10 @@ const KNOWN = new Set([
   "case", "decoration", "maxLines", "textStyle", "fill", "stroke", "strokeWidth", "strokeAlign", "strokeDash", "radius",
   "opacity", "shadow", "blur", "backgroundBlur", "rotation", "visible", "locked", "icon", "src", "imageKey", "fit", "svg",
   "component", "props", "properties", "base", "variants", "variantOf", "bind", "reactions", "modes", "slides",
+  // 2026 Figma: min/max sizes, variable fonts, text wrap, effects, shaders, 3D, Motion, slots
+  "minW", "maxW", "minH", "maxH", "axes", "textWrap", "noise", "texture", "glass", "shader", "rotateX", "rotateY", "rotateZ",
+  "translateZ", "origin", "perspective", "preserve3d", "animation", "slots", "min", "max", "stretch", "emptyByDefault", "preferredOnly",
+  "description",
   // FigJam
   "wide", "author", "shape", "from", "to", "label", "line", "dashed", "startArrow", "endArrow", "fromMagnet", "toMagnet",
   "header", "headerFill", "code", "language",
@@ -20,7 +24,7 @@ const KNOWN = new Set([
 
 const SPAN_KEYS = new Set(["text", "font", "weight", "size", "color", "fill", "decoration", "case", "link"]);
 const SHADOW_KEYS = new Set(["x", "y", "blur", "spread", "color", "inner"]);
-const PAINT_KEYS = new Set(["gradient", "angle", "type", "image", "imageKey", "fit", "opacity"]);
+const PAINT_KEYS = new Set(["gradient", "angle", "type", "image", "imageKey", "fit", "opacity", "shader", "props"]);
 
 type Fix = (s: Record<string, any>, value: any, ctx: NodeCtx) => string | void;
 interface NodeCtx {
@@ -92,7 +96,9 @@ const ALIASES: Record<string, Fix> = {
   boxShadow: hint('use shadow: true | {x,y,blur,spread,color} | "style:Name"'),
   dropShadow: rename("shadow"),
   elevation: hint("use shadow: true | {x,y,blur,spread,color}"),
-  effects: hint('use shadow, blur or backgroundBlur (or "style:Name" in shadow)'),
+  effects: hint('use shadow, blur, backgroundBlur, noise, texture, glass or shader (or "style:Name" in shadow)'),
+  animations: rename("animation"),
+  motion: rename("animation"),
   hidden: rename("visible", undefined, (v) => !v),
   rotate: rename("rotation"),
   image: rename("src"),
@@ -102,10 +108,16 @@ const ALIASES: Record<string, Fix> = {
   position: hint("use absolute:true with x/y inside auto-layout, or x/y in a frame without layout"),
   left: rename("x"),
   top: rename("y"),
-  minWidth: hint("min/max sizes aren't supported by build: use w, or run_script (node.minWidth)"),
-  maxWidth: hint("min/max sizes aren't supported by build: use w, or run_script (node.maxWidth)"),
-  minHeight: hint("min/max sizes aren't supported by build: use h, or run_script (node.minHeight)"),
-  maxHeight: hint("min/max sizes aren't supported by build: use h, or run_script (node.maxHeight)"),
+  minWidth: rename("minW"),
+  maxWidth: rename("maxW"),
+  minHeight: rename("minH"),
+  maxHeight: rename("maxH"),
+  textWrapStyle: rename("textWrap", undefined, (v) => String(v).toLowerCase()),
+  fontVariationSettings: hint("use axes:{wght:550, wdth:90} (variable fonts; list_fonts with a filter shows the axes)"),
+  variationSettings: rename("axes"),
+  transform: hint("use rotation, or rotateX/rotateY/rotateZ/translateZ for 3D (perspective on the parent frame)"),
+  transformOrigin: rename("origin"),
+  transformStyle: hint("use preserve3d:true on the parent frame"),
   gridTemplateColumns: rename("columns"),
   gridTemplateRows: rename("rows"),
   gridColumn: hint("use colSpan (or span:[rows, cols])"),
@@ -123,9 +135,8 @@ const ENUMS: Record<string, { ok: string[]; map?: Record<string, string>; note?:
     map: { flex: "row", "flex-row": "row", hstack: "row", "flex-col": "column", "flex-column": "column", vstack: "column", stack: "column" },
   },
   justify: {
-    ok: ["start", "center", "end", "between"],
-    map: { "space-between": "between", spacebetween: "between", "flex-start": "start", "flex-end": "end", left: "start", right: "end", top: "start", bottom: "end", middle: "center", min: "start", max: "end" },
-    note: { "space-around": 'not supported: use "between" or gap', "space-evenly": 'not supported: use "between" or gap' },
+    ok: ["start", "center", "end", "between", "evenly", "around"],
+    map: { "space-between": "between", spacebetween: "between", "space-evenly": "evenly", spaceevenly: "evenly", "space-around": "around", spacearound: "around", "flex-start": "start", "flex-end": "end", left: "start", right: "end", top: "start", bottom: "end", middle: "center", min: "start", max: "end" },
   },
   alignFrame: {
     ok: ["start", "center", "end", "baseline"],
@@ -139,6 +150,7 @@ const ENUMS: Record<string, { ok: string[]; map?: Record<string, string>; note?:
   fit: { ok: ["fill", "fit", "crop", "tile"], map: { cover: "fill", contain: "fit", repeat: "tile" } },
   cellAlign: { ok: ["start", "center", "end"], map: { left: "start", right: "end", middle: "center" } },
   cellValign: { ok: ["start", "center", "end"], map: { top: "start", bottom: "end", middle: "center" } },
+  textWrap: { ok: ["auto", "balance", "pretty"], map: { wrap: "auto", normal: "auto" } },
 };
 
 const NAMED_COLORS: Record<string, string> = { white: "#FFFFFF", black: "#000000", transparent: "#00000000" };
@@ -204,6 +216,8 @@ export function lintSpec(spec: unknown): LintResult {
     if (typeof v !== "string") return;
     const t = v.trim();
     if (/^(style|var):/.test(t) || /^#?([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(t)) return;
+    // Wide-gamut and perceptual colors: the plugin keeps their color space (Figma 1.141+).
+    if (/^(oklch|oklab|hsla?|color)\(.*\)$/i.test(t)) return;
     const rgb = /^rgba?\(\s*(\d+(?:\.\d+)?)[\s,]+(\d+(?:\.\d+)?)[\s,]+(\d+(?:\.\d+)?)(?:[\s,/]+(\d*(?:\.\d+)?%?))?\s*\)$/i.exec(t);
     if (rgb) {
       const hex = (n: number) => Math.round(Math.max(0, Math.min(255, n))).toString(16).padStart(2, "0").toUpperCase();
@@ -220,7 +234,7 @@ export function lintSpec(spec: unknown): LintResult {
       owner[field] = named;
       return report(path, `${label}: "${t}" converted to ${named}`);
     }
-    report(path, `${label}: "${v}" is not a color: use "#RRGGBB[AA]", "style:Name" or "var:name"`);
+    report(path, `${label}: "${v}" is not a color: use "#RRGGBB[AA]", oklch(…), "style:Name" or "var:name"`);
   };
 
   const paint = (owner: Record<string, any>, field: string | number, path: string, label = String(field)) => {
@@ -300,12 +314,12 @@ export function lintSpec(spec: unknown): LintResult {
     enumValue(node, "layout", "layout", path);
     enumValue(node, "justify", "justify", path);
     enumValue(node, "align", text ? "alignText" : "alignFrame", path);
-    for (const f of ["valign", "case", "decoration", "fit", "cellAlign", "cellValign"] as const) enumValue(node, f, f, path);
+    for (const f of ["valign", "case", "decoration", "fit", "cellAlign", "cellValign", "textWrap"] as const) enumValue(node, f, f, path);
     if (typeof node.strokeAlign === "string" && !/^(inside|center|outside)$/i.test(node.strokeAlign)) report(path, `strokeAlign: "${node.strokeAlign}" is not valid (inside | center | outside)`);
     if (typeof node.wrap === "string") node.wrap = node.wrap !== "nowrap";
 
     for (const f of ["w", "h", "width", "height"]) size(node, f, path);
-    for (const f of ["gap", "rowGap", "columnGap", "radius", "strokeWidth", "x", "y", "rotation", "blur", "backgroundBlur", "letterSpacing", "lineHeight"]) {
+    for (const f of ["gap", "rowGap", "columnGap", "radius", "strokeWidth", "x", "y", "rotation", "blur", "backgroundBlur", "letterSpacing", "lineHeight", "minW", "maxW", "minH", "maxH", "rotateX", "rotateY", "rotateZ", "translateZ", "perspective"]) {
       if (f === "gap" && node.gap === "auto") continue;
       if ((f === "letterSpacing" || f === "lineHeight") && /%$/.test(String(node[f]))) continue;
       number(node, f, path);
@@ -342,7 +356,7 @@ export function lintSpec(spec: unknown): LintResult {
     }
 
     // Mistakes the plugin would swallow without a word.
-    const container = ["frame", "component", "slide"].includes(kind);
+    const container = ["frame", "component", "slide", "slot"].includes(kind);
     if (container && !inVariants && !node.layout && !node.direction) {
       const needs = ["padding", "gap", "justify", "align", "wrap"].filter((f) => node[f] !== undefined);
       if (needs.length) report(path, `${needs.join(", ")} need layout:"row"|"column"|"grid" on the same frame; ignored without it`);
@@ -355,6 +369,11 @@ export function lintSpec(spec: unknown): LintResult {
     }
 
     if (Array.isArray(node.children)) node.children.forEach((c: unknown, i: number) => walk(c, `${path}.children[${i}]`));
+    if (node.slots && typeof node.slots === "object" && !Array.isArray(node.slots)) {
+      for (const [slot, content] of Object.entries(node.slots as Record<string, unknown>)) {
+        (Array.isArray(content) ? content : [content]).forEach((c, i) => walk(c, `${path}.slots.${slot}[${i}]`));
+      }
+    }
     if (node.base) walk(node.base, `${path}.base`, true);
     if (Array.isArray(node.variants)) node.variants.forEach((v: unknown, i: number) => walk(v, `${path}.variants[${i}]`, true));
   };

@@ -33,6 +33,8 @@ export interface Segment {
   letterSpacing?: string;
   lineHeight?: string;
   textCase?: string;
+  /** Variable font axes (wght, wdth, slnt…), Figma 1.138+. */
+  axes?: Record<string, number>;
 }
 
 export interface IrNode {
@@ -50,6 +52,11 @@ export interface IrNode {
   colSpan?: number;
   rowSpan?: number;
   rotation?: number;
+  /** 3D transform (Figma 1.142+) and the perspective a frame gives its children. */
+  transform3d?: { rotateX: number; rotateY: number; rotateZ: number; translateZ: number; origin?: string[] };
+  scene3d?: { perspective: number; preserve3d: boolean };
+  /** A component slot: content the instance fills. */
+  slot?: boolean;
   clip?: boolean;
   css: Record<string, string>;
   layout?: {
@@ -64,7 +71,7 @@ export interface IrNode {
     columns?: string[];
     rows?: string[];
   };
-  text?: { autoResize: string; align: string; valign: string; truncate: number; segments: Segment[] };
+  text?: { autoResize: string; align: string; valign: string; truncate: number; wrap?: string; segments: Segment[] };
   asset?: { file: string; kind: "svg" | "image"; fit?: string };
   bgImage?: { file: string; fit: string };
   /** Instances: the main component (or its set) and its property values. */
@@ -118,7 +125,7 @@ const kebab = (s: string) =>
 const pascal = (s: string) => kebab(s).replace(/(^|-)([a-z0-9])/g, (_, __, c: string) => c.toUpperCase()) || "Design";
 const camel = (s: string) => pascal(s).replace(/^./, (c) => c.toLowerCase());
 
-const JUSTIFY: Record<string, string> = { CENTER: "center", MAX: "flex-end", SPACE_BETWEEN: "space-between" };
+const JUSTIFY: Record<string, string> = { CENTER: "center", MAX: "flex-end", SPACE_BETWEEN: "space-between", SPACE_EVENLY: "space-evenly", SPACE_AROUND: "space-around" };
 const ALIGN: Record<string, string> = { MIN: "flex-start", CENTER: "center", MAX: "flex-end", BASELINE: "baseline" };
 const TEXT_ALIGN: Record<string, string> = { CENTER: "center", RIGHT: "right", JUSTIFIED: "justify" };
 
@@ -150,7 +157,7 @@ function segmentStyle(s: Segment): Style {
   const st: Style = {
     "font-family": `${/\s/.test(s.family) ? `'${s.family}'` : s.family}, sans-serif`,
     "font-size": px(s.size),
-    "font-weight": String(s.weight),
+    "font-weight": String(s.axes?.wght ?? s.weight),
   };
   if (/italic|oblique/i.test(s.style)) st["font-style"] = "italic";
   if (s.lineHeight) st["line-height"] = s.lineHeight;
@@ -158,6 +165,8 @@ function segmentStyle(s: Segment): Style {
   if (s.color) st.color = s.color;
   if (s.textCase) st["text-transform"] = s.textCase;
   if (s.decoration) st["text-decoration"] = s.decoration;
+  const axes = Object.entries(s.axes ?? {}).filter(([tag]) => tag !== "wght");
+  if (axes.length) st["font-variation-settings"] = axes.map(([tag, v]) => `"${tag}" ${v}`).join(", ");
   return st;
 }
 
@@ -333,7 +342,21 @@ class Generator {
     this.sizeAndPosition(n, parent, st);
     this.layout(n, st);
     Object.assign(st, n.css);
-    if (n.rotation) st.transform = `rotate(${-n.rotation}deg)`;
+    const transforms: string[] = [];
+    const t3 = n.transform3d;
+    if (t3) {
+      if (t3.translateZ) transforms.push(`translateZ(${t3.translateZ}px)`);
+      if (t3.rotateX) transforms.push(`rotateX(${t3.rotateX}deg)`);
+      if (t3.rotateY) transforms.push(`rotateY(${t3.rotateY}deg)`);
+      if (t3.rotateZ) transforms.push(`rotateZ(${t3.rotateZ}deg)`);
+      if (t3.origin) st["transform-origin"] = t3.origin.join(" ");
+    }
+    if (n.rotation) transforms.push(`rotate(${-n.rotation}deg)`);
+    if (transforms.length) st.transform = transforms.join(" ");
+    if (n.scene3d) {
+      st.perspective = px(n.scene3d.perspective);
+      if (n.scene3d.preserve3d) st["transform-style"] = "preserve-3d";
+    }
     if (n.clip) st.overflow = "hidden";
     if (tag === "span" && !n.text && !st.display) st.display = "block";
     if (tag === "button" || tag === "a") st.cursor = "pointer";
@@ -373,6 +396,7 @@ class Generator {
     const base = this.tokenize(segmentStyle(dominant(segs)));
     Object.assign(el.style, base);
     if (TEXT_ALIGN[t.align]) el.style["text-align"] = TEXT_ALIGN[t.align]!;
+    if (t.wrap === "balance" || t.wrap === "pretty") el.style["text-wrap"] = t.wrap;
     if (t.truncate === 1) Object.assign(el.style, { overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" });
     else if (t.truncate > 1) Object.assign(el.style, { display: "-webkit-box", "-webkit-line-clamp": String(t.truncate), "-webkit-box-orient": "vertical", overflow: "hidden" });
     for (const s of segs) this.fonts.set(s.family, (this.fonts.get(s.family) ?? new Set()).add(s.weight));
@@ -633,7 +657,7 @@ const escapeJsx = (s: string) => escapeHtml(s).replace(/[{}]/g, (c) => `{"${c}"}
 
 // ─── React Native styles ────────────────────────────────────────────────────
 
-const RN_DROP = new Set(["display", "cursor", "white-space", "text-overflow", "-webkit-box-orient", "-webkit-line-clamp", "object-fit", "box-sizing", "justify-self", "grid-column", "grid-row", "grid-template-columns", "grid-template-rows", "filter", "backdrop-filter", "mix-blend-mode", "outline", "outline-offset", "background-size", "background-position", "background-repeat"]);
+const RN_DROP = new Set(["text-wrap", "font-variation-settings", "perspective", "transform-style", "transform-origin", "display", "cursor", "white-space", "text-overflow", "-webkit-box-orient", "-webkit-line-clamp", "object-fit", "box-sizing", "justify-self", "grid-column", "grid-row", "grid-template-columns", "grid-template-rows", "filter", "backdrop-filter", "mix-blend-mode", "outline", "outline-offset", "background-size", "background-position", "background-repeat"]);
 
 /** CSS declarations → a React Native style object literal. */
 export function nativeStyle(st: Style, warnings: string[]): string {
@@ -772,7 +796,7 @@ export function tailwind(st: Style, tokens?: TokenLookup): string[] {
         out.push(...paddingClasses(v));
         break;
       case "justify-content":
-        out.push({ center: "justify-center", "flex-end": "justify-end", "space-between": "justify-between", "flex-start": "justify-start" }[v] ?? `[justify-content:${arb(v)}]`);
+        out.push({ center: "justify-center", "flex-end": "justify-end", "space-between": "justify-between", "space-evenly": "justify-evenly", "space-around": "justify-around", "flex-start": "justify-start" }[v] ?? `[justify-content:${arb(v)}]`);
         break;
       case "align-items":
         out.push({ "flex-start": "items-start", center: "items-center", "flex-end": "items-end", baseline: "items-baseline", stretch: "items-stretch" }[v] ?? `[align-items:${arb(v)}]`);
@@ -910,6 +934,12 @@ export function tailwind(st: Style, tokens?: TokenLookup): string[] {
       }
       case "object-fit":
         out.push(`object-${v}`);
+        break;
+      case "text-wrap":
+        out.push(v === "balance" ? "text-balance" : v === "pretty" ? "text-pretty" : `[text-wrap:${arb(v)}]`);
+        break;
+      case "transform-style":
+        out.push(v === "preserve-3d" ? "transform-3d" : `[transform-style:${arb(v)}]`);
         break;
       case "cursor":
         out.push(`cursor-${v}`);

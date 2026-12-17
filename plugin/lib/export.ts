@@ -1,6 +1,7 @@
 // export_code, plugin side: walks a layer tree into a compact description that the server turns
 // into HTML or React. Visual CSS comes from getCSSAsync; layout and sizing are read directly
 // so auto-layout maps to flexbox (Figma's own CSS hard-codes every size in px).
+import { sourceColorCss } from "./color";
 import { codeError, getNode, round, toHex } from "./util";
 
 const MAX_NODES = 1500;
@@ -126,6 +127,16 @@ async function walk(n: any, parent: any, ctx: Ctx): Promise<any> {
     if (n.gridRowSpan > 1) out.rowSpan = n.gridRowSpan;
   }
   if (n.rotation && Math.abs(n.rotation) > 0.01 && n.type !== "TEXT") out.rotation = round(n.rotation);
+  if (n.type === "SLOT") out.slot = true;
+  try {
+    const t = n.transform3d;
+    if (t && t.type === "FIXED_ORDER" && (t.rotateX || t.rotateY || t.rotateZ || t.translateZ)) {
+      out.transform3d = { rotateX: round(t.rotateX || 0), rotateY: round(t.rotateY || 0), rotateZ: round(t.rotateZ || 0), translateZ: round(t.translateZ || 0) };
+      const o = n.transformOrigin;
+      if (o && o.x && o.y) out.transform3d.origin = [o.x.value + (o.x.unit === "PERCENT" ? "%" : "px"), o.y.value + (o.y.unit === "PERCENT" ? "%" : "px")];
+    }
+    if (n.scene3d) out.scene3d = { perspective: round(n.scene3d.perspective), preserve3d: !!n.scene3d.preserve3d };
+  } catch (e) {}
   if (n.type === "INSTANCE") {
     const info = await instanceInfo(n);
     if (info) out.component = info;
@@ -211,6 +222,7 @@ function textOf(t: TextNode) {
     align: t.textAlignHorizontal,
     valign: t.textAlignVertical,
     truncate: t.textTruncation === "ENDING" ? t.maxLines || 1 : 0,
+    wrap: (t as any).textWrapStyle && (t as any).textWrapStyle !== figma.mixed && (t as any).textWrapStyle !== "AUTO" ? String((t as any).textWrapStyle).toLowerCase() : undefined,
     segments: segments.map(function (s: any) {
       const fill = (s.fills as Paint[]).filter(function (f) {
         return f.visible !== false;
@@ -222,7 +234,8 @@ function textOf(t: TextNode) {
         weight: s.fontWeight,
         size: round(s.fontSize),
       };
-      if (fill && fill.type === "SOLID") seg.color = toHex(fill.color, fill.opacity);
+      if (fill && fill.type === "SOLID") seg.color = sourceColorCss(fill.color && fill.color.sourceColor, fill.opacity) || toHex(fill.color, fill.opacity);
+      if (s.fontName && s.fontName.variationSettings && Object.keys(s.fontName.variationSettings).length) seg.axes = s.fontName.variationSettings;
       if (s.textDecoration !== "NONE") seg.decoration = s.textDecoration === "UNDERLINE" ? "underline" : "line-through";
       if (s.hyperlink && s.hyperlink.type === "URL") seg.link = s.hyperlink.value;
       if (s.letterSpacing && s.letterSpacing.value) seg.letterSpacing = s.letterSpacing.unit === "PERCENT" ? round(s.letterSpacing.value / 100) + "em" : round(s.letterSpacing.value) + "px";

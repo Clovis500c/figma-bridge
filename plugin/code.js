@@ -1,4 +1,145 @@
 (() => {
+  // plugin/lib/color.ts
+  var FUNC = /^(oklch|oklab|hsla?|color)\(\s*([^)]*)\)$/i;
+  function component(v, pctScale) {
+    if (v === undefined || v === "none")
+      return 0;
+    const s = v.trim();
+    if (/%$/.test(s))
+      return parseFloat(s) / 100 * pctScale;
+    return parseFloat(s);
+  }
+  function hue(v) {
+    if (v === undefined || v === "none")
+      return 0;
+    const s = v.trim().toLowerCase();
+    const n = parseFloat(s);
+    if (/turn$/.test(s))
+      return n * 360;
+    if (/rad$/.test(s))
+      return n * 180 / Math.PI;
+    if (/grad$/.test(s))
+      return n * 0.9;
+    return n;
+  }
+  function alphaOf(v) {
+    if (v === undefined || v === "")
+      return 1;
+    const a = component(v, 1);
+    return isNaN(a) ? 1 : Math.max(0, Math.min(1, a));
+  }
+  function parts(body) {
+    const [main, slash] = body.split("/");
+    const values = main.trim().split(/[\s,]+/).filter(Boolean);
+    if (slash !== undefined)
+      return { values, alpha: slash.trim() };
+    if (values.length === 4)
+      return { values: values.slice(0, 3), alpha: values[3] };
+    return { values };
+  }
+  var clamp01 = (n) => n < 0 ? 0 : n > 1 ? 1 : n;
+  var encode = (c) => clamp01(c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055);
+  var decode = (c) => c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  function oklabToSrgb(L, a, b) {
+    const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+    const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+    const s_ = L - 0.0894841775 * a - 1.291485548 * b;
+    const l = l_ * l_ * l_;
+    const m = m_ * m_ * m_;
+    const s = s_ * s_ * s_;
+    return {
+      r: encode(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+      g: encode(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+      b: encode(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s)
+    };
+  }
+  function p3ToSrgb(r, g, b) {
+    const R = decode(r);
+    const G = decode(g);
+    const B = decode(b);
+    return {
+      r: encode(1.2249401 * R - 0.2249404 * G),
+      g: encode(-0.0420569 * R + 1.0420571 * G),
+      b: encode(-0.0196376 * R - 0.0786361 * G + 1.0982735 * B)
+    };
+  }
+  function hslToSrgb(h, s, l) {
+    const k = (n) => (n + h / 30) % 12;
+    const a = s * Math.min(l, 1 - l);
+    const f = (n) => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+    return { r: clamp01(f(0)), g: clamp01(f(8)), b: clamp01(f(4)) };
+  }
+  function parseCssColor(input) {
+    const m = FUNC.exec(String(input).trim());
+    if (!m)
+      return null;
+    const fn = m[1].toLowerCase();
+    if (fn === "color") {
+      const sp = /^\s*([\w-]+)\s+(.*)$/.exec(m[2]);
+      if (!sp)
+        return null;
+      const space = sp[1].toLowerCase();
+      if (space !== "display-p3" && space !== "srgb")
+        return null;
+      const { values, alpha } = parts(sp[2]);
+      if (values.length !== 3)
+        return null;
+      const [r, g, b] = values.map((v) => component(v, 1));
+      if ([r, g, b].some(isNaN))
+        return null;
+      const source = { space: space === "srgb" ? "SRGB" : "DISPLAY_P3", r, g, b };
+      return { source, alpha: alphaOf(alpha), rgb: space === "srgb" ? { r: clamp01(r), g: clamp01(g), b: clamp01(b) } : p3ToSrgb(r, g, b) };
+    }
+    const { values, alpha } = parts(m[2]);
+    if (values.length !== 3)
+      return null;
+    if (fn === "oklch") {
+      const l = component(values[0], 1);
+      const c = component(values[1], 0.4);
+      const h = hue(values[2]);
+      if ([l, c, h].some(isNaN))
+        return null;
+      const rad = h * Math.PI / 180;
+      return { source: { space: "OKLCH", l, c, h }, alpha: alphaOf(alpha), rgb: oklabToSrgb(l, c * Math.cos(rad), c * Math.sin(rad)) };
+    }
+    if (fn === "oklab") {
+      const l = component(values[0], 1);
+      const a = component(values[1], 0.4);
+      const b = component(values[2], 0.4);
+      if ([l, a, b].some(isNaN))
+        return null;
+      return { source: { space: "OKLAB", l, a, b }, alpha: alphaOf(alpha), rgb: oklabToSrgb(l, a, b) };
+    }
+    const h = hue(values[0]);
+    const s = component(values[1], 1);
+    const l = component(values[2], 1);
+    if ([h, s, l].some(isNaN))
+      return null;
+    const sat = /%$/.test(values[1].trim()) ? s : s / 100;
+    const lig = /%$/.test(values[2].trim()) ? l : l / 100;
+    return { source: { space: "HSL", h, s: sat, l: lig }, alpha: alphaOf(alpha), rgb: hslToSrgb((h % 360 + 360) % 360, sat, lig) };
+  }
+  var r3 = (n) => Math.round(n * 1000) / 1000;
+  function sourceColorCss(source, alpha) {
+    if (!source || typeof source !== "object" || !source.space || source.space === "SRGB")
+      return null;
+    const a = typeof alpha === "number" && alpha < 1 ? " / " + r3(alpha) : "";
+    switch (source.space) {
+      case "OKLCH":
+        return "oklch(" + r3(source.l) + " " + r3(source.c) + " " + r3(source.h) + a + ")";
+      case "OKLAB":
+        return "oklab(" + r3(source.l) + " " + r3(source.a) + " " + r3(source.b) + a + ")";
+      case "DISPLAY_P3":
+        return "color(display-p3 " + r3(source.r) + " " + r3(source.g) + " " + r3(source.b) + a + ")";
+      case "HSL": {
+        const pct = (n) => r3(n <= 1 ? n * 100 : n) + "%";
+        return "hsl(" + r3(source.h) + " " + pct(source.s) + " " + pct(source.l) + a + ")";
+      }
+      default:
+        return null;
+    }
+  }
+
   // plugin/lib/util.ts
   function round(n) {
     return Math.round(n * 100) / 100;
@@ -32,6 +173,32 @@
       return parseInt(h.slice(i, i + 2), 16) / 255;
     };
     return { r: n(0), g: n(2), b: n(4), a: h.length === 8 ? n(6) : 1 };
+  }
+  function parseColor(input) {
+    const s = String(input).trim();
+    if (/^#?[0-9a-f]{3,8}$/i.test(s))
+      return parseHex(s);
+    const util = typeof figma !== "undefined" && figma.util;
+    const parsed = parseCssColor(s);
+    if (util && typeof util.rgba === "function") {
+      try {
+        return util.rgba(s);
+      } catch (e) {}
+      if (parsed) {
+        try {
+          return util.rgba(parsed.source, parsed.alpha);
+        } catch (e) {}
+      }
+    }
+    if (parsed)
+      return { r: parsed.rgb.r, g: parsed.rgb.g, b: parsed.rgb.b, a: parsed.alpha };
+    throw codeError('Invalid color: "' + input + '" (use "#RRGGBB[AA]", rgb(), hsl(), oklch(), oklab(), color(display-p3 …), "style:Name" or "var:name")', "BAD_ARGS");
+  }
+  function paintColor(c) {
+    const out = { r: c.r, g: c.g, b: c.b };
+    if (c.sourceColor)
+      out.sourceColor = c.sourceColor;
+    return out;
   }
   function toHex(c, opacity) {
     const part = function(v) {
@@ -154,9 +321,19 @@
       family = font.family;
       style = font.style || "Regular";
     }
-    if (weight !== undefined && weight !== null)
-      style = WEIGHTS[String(weight)] || String(weight);
+    if (weight !== undefined && weight !== null) {
+      const axis = weightAxis(weight);
+      style = WEIGHTS[String(weight)] || (axis !== null ? WEIGHTS[String(Math.min(900, Math.max(100, Math.round(axis / 100) * 100)))] : String(weight));
+    }
     return { family, style };
+  }
+  function weightAxis(weight) {
+    if (weight === undefined || weight === null || weight === "")
+      return null;
+    const n = Number(weight);
+    if (isNaN(n) || WEIGHTS[String(n)])
+      return null;
+    return n >= 1 && n <= 1000 ? n : null;
   }
   var fontLoads = {};
   function loadFont(n) {
@@ -431,6 +608,180 @@
       });
     }
     return { count: out.length, nodes: out };
+  }
+
+  // plugin/lib/motion.ts
+  function motionApi() {
+    const m = figma.motion;
+    if (!m || typeof m.figmaAnimationStyles !== "function")
+      throw codeError("Motion needs a newer Figma version (Plugin API 1.130+)", "UNSUPPORTED");
+    return m;
+  }
+  function friendlyName(name) {
+    return String(name).replace(/^motion\.preset_name\./, "").replace(/_/g, " ");
+  }
+  var norm = function(s) {
+    return friendlyName(s).toLowerCase().replace(/[\s_-]+/g, "");
+  };
+  var ALIASES = {
+    fadein: { style: "opacity", props: { type: "fadeIn" } },
+    fadeout: { style: "opacity", props: { type: "fadeOut" } },
+    fade: { style: "opacity", props: { type: "fadeIn" } },
+    slidein: { style: "position", props: { type: "slide_in" } },
+    slideout: { style: "position", props: { type: "slide_out" } },
+    slide: { style: "position", props: { type: "slide_in" } },
+    scalein: { style: "scale", props: { type: "scaleIn" } },
+    scaleout: { style: "scale", props: { type: "scaleOut" } },
+    pop: { style: "scale", props: { type: "scaleIn" } },
+    zoomin: { style: "scale", props: { type: "scaleIn" } },
+    rotatein: { style: "rotation", props: { type: "rotateIn" } },
+    rotateout: { style: "rotation", props: { type: "rotateOut" } },
+    spin: { style: "rotation", props: { type: "rotateIn" } },
+    growin: { style: "size", props: { type: "resize_in" } },
+    stagger: { style: "text stagger", props: {} }
+  };
+  async function allStyles() {
+    const out = [];
+    const figmaStyles = motionApi().figmaAnimationStyles() || [];
+    for (let i = 0;i < figmaStyles.length; i++) {
+      const s = figmaStyles[i];
+      const ref = { styleId: s.styleId, name: friendlyName(s.name), kind: "FIGMA" };
+      if (s.description)
+        ref.description = s.description;
+      if (s.props && Object.keys(s.props).length)
+        ref.props = s.props;
+      out.push(ref);
+    }
+    if (typeof figma.getLocalCustomAnimationStylesAsync === "function") {
+      const custom = await figma.getLocalCustomAnimationStylesAsync();
+      for (let i = 0;i < custom.length; i++)
+        out.push({ styleId: custom[i].id, name: custom[i].name, kind: "CUSTOM" });
+    }
+    return out;
+  }
+  async function findStyleRef(ref) {
+    const list = await allStyles();
+    for (let i = 0;i < list.length; i++)
+      if (list[i].styleId === ref || list[i].name === ref)
+        return list[i];
+    const key = norm(ref);
+    for (let i = 0;i < list.length; i++)
+      if (norm(list[i].name) === key)
+        return list[i];
+    const alias = ALIASES[key];
+    if (alias) {
+      for (let i = 0;i < list.length; i++)
+        if (norm(list[i].name) === norm(alias.style))
+          return Object.assign({}, list[i], { aliasProps: alias.props });
+    }
+    throw codeError('Animation style "' + ref + '" not found. Available: ' + list.slice(0, 30).map(function(s) {
+      return s.name;
+    }).join(", ") + " (or fade in/out, slide in/out, scale in/out, pop, rotate in/out)", "NOT_FOUND");
+  }
+  async function applyAnimation(node, spec) {
+    if (!node || typeof node.applyAnimationStyle !== "function")
+      throw codeError("This layer cannot be animated", "BAD_ARGS");
+    const s = typeof spec === "string" ? { style: spec } : spec || {};
+    const style = await findStyleRef(String(s.style || s.name || ""));
+    if (style.kind === "CUSTOM") {
+      const cfg = { type: "CUSTOM" };
+      if (typeof s.delay === "number")
+        cfg.timelineOffset = s.delay;
+      return node.applyAnimationStyle(style.styleId, cfg);
+    }
+    const cfg = { type: "FIGMA" };
+    if (typeof s.duration === "number")
+      cfg.duration = s.duration;
+    if (typeof s.delay === "number")
+      cfg.timelineOffset = s.delay;
+    if (style.aliasProps || s.props && typeof s.props === "object")
+      cfg.props = Object.assign({}, style.aliasProps || {}, s.props || {});
+    return node.applyAnimationStyle(style.styleId, cfg);
+  }
+  function nodeMotion(n) {
+    const out = { id: n.id, name: n.name };
+    try {
+      out.styles = (n.animationStyles || []).map(function(a) {
+        return Object.assign({}, a, { name: friendlyName(a.name) });
+      });
+    } catch (e) {}
+    try {
+      out.timelines = (n.timelines || []).map(function(t) {
+        return { id: t.id, duration: round(t.duration) };
+      });
+    } catch (e) {}
+    try {
+      out.animated = Object.keys(n.animations || {});
+    } catch (e) {}
+    try {
+      out.manualTracks = Object.keys(n.manualKeyframeTracks || {});
+    } catch (e) {}
+    return out;
+  }
+  var FORMATS = { mp4: "MP4", gif: "GIF", webm: "WEBM" };
+  async function motion(p) {
+    const action = String(p.action || "styles");
+    if (action === "styles") {
+      motionApi();
+      return { styles: await allStyles(), playhead: motionApi().playheadPosition };
+    }
+    const node = p.nodeId ? await getNode(p.nodeId) : figma.currentPage.selection[0];
+    if (!node)
+      throw codeError("No nodeId given and nothing is selected", "BAD_ARGS");
+    switch (action) {
+      case "get":
+        motionApi();
+        return nodeMotion(node);
+      case "apply": {
+        const id = await applyAnimation(node, { style: p.style, duration: p.duration, delay: p.delay, props: p.props });
+        return { appliedId: id, node: nodeMotion(node) };
+      }
+      case "remove": {
+        const styles = node.animationStyles || [];
+        let removed = 0;
+        for (let i = 0;i < styles.length; i++) {
+          const id = styles[i].id;
+          if (p.appliedId && id !== p.appliedId)
+            continue;
+          node.removeAnimationStyle(id);
+          removed++;
+        }
+        return { removed, node: nodeMotion(node) };
+      }
+      case "duration": {
+        if (typeof p.duration !== "number")
+          throw codeError("duration (seconds) is required", "BAD_ARGS");
+        const timelines = node.timelines || [];
+        const t = p.timelineId ? timelines.filter(function(x) {
+          return x.id === p.timelineId;
+        })[0] : timelines[0];
+        if (!t)
+          throw codeError(node.name + " is not on a Motion timeline: apply an animation style first", "BAD_ARGS");
+        node.setTimelineDuration(t.id, p.duration);
+        return nodeMotion(node);
+      }
+      case "export": {
+        const format = FORMATS[String(p.format || "mp4").toLowerCase()];
+        if (!format)
+          throw codeError("format must be mp4, gif or webm", "BAD_ARGS");
+        let frame = node;
+        if (typeof node.getTopLevelFrame === "function")
+          frame = node.getTopLevelFrame() || node;
+        const settings = { format };
+        if (p.fps)
+          settings.fps = p.fps;
+        if (p.quality && format !== "GIF")
+          settings.quality = String(p.quality).toUpperCase();
+        if (p.loop !== undefined && format === "GIF")
+          settings.loopCount = p.loop === true ? 0 : Number(p.loop);
+        if (p.width)
+          settings.constraint = { type: "WIDTH", value: p.width };
+        const bytes = await frame.exportAsync(settings);
+        return { bytes, format, name: frame.name, nodeId: frame.id };
+      }
+      default:
+        throw codeError("Unknown motion action: " + action + " (styles | get | apply | remove | duration | export)", "BAD_ARGS");
+    }
   }
 
   // plugin/lib/naming.ts
@@ -1879,8 +2230,155 @@
     return { flows: figma.currentPage.flowStartingPoints, links: out };
   }
 
+  // plugin/lib/shaders.ts
+  var cache = null;
+  function available() {
+    return typeof figma.listAvailableShaders === "function";
+  }
+  async function listShaders(refresh) {
+    if (!available())
+      return [];
+    if (!cache || refresh)
+      cache = await figma.listAvailableShaders();
+    return cache || [];
+  }
+  async function shaderSummary() {
+    let list = [];
+    try {
+      list = await listShaders(true);
+    } catch (e) {
+      return [];
+    }
+    return list.slice(0, 100).map(function(s) {
+      const defs = s.propertyDefinitions || {};
+      const out = { name: s.name, id: s.id, type: s.type };
+      if (!s.imported)
+        out.imported = false;
+      const props = Object.keys(defs).map(function(k) {
+        return defs[k].name + ":" + String(defs[k].type).toLowerCase();
+      });
+      if (props.length)
+        out.props = props;
+      return out;
+    });
+  }
+  async function findShader(ref) {
+    if (!available())
+      throw codeError("Shaders need a newer Figma version (Plugin API 1.130+)", "UNSUPPORTED");
+    const pick = function(list) {
+      for (let i = 0;i < list.length; i++)
+        if (list[i].id === ref || list[i].name === ref)
+          return list[i];
+      const low = ref.toLowerCase();
+      for (let i = 0;i < list.length; i++)
+        if (list[i].name.toLowerCase() === low)
+          return list[i];
+      return null;
+    };
+    let shader = pick(await listShaders());
+    if (!shader)
+      shader = pick(await listShaders(true));
+    if (!shader) {
+      const names = (await listShaders()).slice(0, 20).map(function(s) {
+        return s.name;
+      }).join(", ");
+      throw codeError('Shader "' + ref + '" not found' + (names ? " (available: " + names + ")" : " (no shader in this file, its libraries or your account)"), "NOT_FOUND");
+    }
+    if (!shader.imported || !shader.propertyDefinitions) {
+      shader = await figma.importShaderById(shader.id);
+      cache = null;
+    }
+    return shader;
+  }
+  function properties(shader, props) {
+    if (!props || typeof props !== "object")
+      return;
+    const defs = shader.propertyDefinitions || {};
+    const ids = Object.keys(defs);
+    const out = {};
+    const keys = Object.keys(props);
+    for (let i = 0;i < keys.length; i++) {
+      const k = keys[i];
+      let id = defs[k] ? k : "";
+      for (let j = 0;j < ids.length && !id; j++)
+        if (String(defs[ids[j]].name).toLowerCase() === k.toLowerCase())
+          id = ids[j];
+      if (!id)
+        throw codeError('Shader "' + shader.name + '" has no property "' + k + '" (' + ids.map(function(d) {
+          return defs[d].name;
+        }).join(", ") + ")", "BAD_ARGS");
+      let v = props[k];
+      if (typeof v === "string" && (defs[id].type === "COLOR" || /^#|^(rgb|hsl|oklch|oklab|color)\(/i.test(v)))
+        v = parseColor(v);
+      out[id] = v;
+    }
+    return out;
+  }
+  async function shaderPaint(v) {
+    const shader = await findShader(String(v.shader));
+    if (shader.type !== "fill")
+      throw codeError('Shader "' + shader.name + '" is an effect: use shader:"' + shader.name + '" on the layer, not in fill', "BAD_ARGS");
+    const paint = { type: "SHADER", id: shader.id, visible: true };
+    const props = properties(shader, v.props);
+    if (props)
+      paint.properties = props;
+    if (typeof v.opacity === "number")
+      paint.opacity = v.opacity;
+    return paint;
+  }
+  async function layerShader(v) {
+    const spec = typeof v === "string" ? { name: v } : v || {};
+    const shader = await findShader(String(spec.name || spec.shader || ""));
+    const props = properties(shader, spec.props);
+    if (shader.type === "fill") {
+      const paint = { type: "SHADER", id: shader.id, visible: true };
+      if (props)
+        paint.properties = props;
+      if (typeof spec.opacity === "number")
+        paint.opacity = spec.opacity;
+      return { paint };
+    }
+    const effect = { type: "SHADER", id: shader.id, visible: true };
+    if (props)
+      effect.properties = props;
+    return { effect };
+  }
+
   // plugin/lib/tokens.ts
-  var TYPES = { color: "COLOR", number: "FLOAT", string: "STRING", boolean: "BOOLEAN" };
+  var TYPES = {
+    color: "COLOR",
+    number: "FLOAT",
+    string: "STRING",
+    boolean: "BOOLEAN",
+    duration: "TIMING",
+    easing: "EASING"
+  };
+  var EASINGS2 = {
+    linear: "LINEAR",
+    "ease-in": "EASE_IN",
+    "ease-out": "EASE_OUT",
+    "ease-in-out": "EASE_IN_AND_OUT",
+    gentle: "GENTLE",
+    quick: "QUICK",
+    bouncy: "BOUNCY",
+    slow: "SLOW",
+    hold: "HOLD"
+  };
+  function easingValue(raw) {
+    const v = raw && typeof raw === "object" && !Array.isArray(raw) && raw.easing !== undefined ? raw.easing : raw;
+    let nums = Array.isArray(v) ? v.map(Number) : null;
+    if (!nums && typeof v === "string") {
+      const m = /^cubic-bezier\(([^)]*)\)$/.exec(v.trim());
+      if (m)
+        nums = m[1].split(",").map(Number);
+      else if (EASINGS2[v.trim().toLowerCase()])
+        return { type: EASINGS2[v.trim().toLowerCase()] };
+    }
+    if (nums && nums.length === 4 && !nums.some(isNaN)) {
+      return { type: "CUSTOM_CUBIC_BEZIER", easingFunctionCubicBezier: { x1: nums[0], y1: nums[1], x2: nums[2], y2: nums[3] } };
+    }
+    throw new Error("expected an easing (ease-in, ease-out, ease-in-out, linear, gentle, quick, bouncy, slow or [x1, y1, x2, y2]), got " + JSON.stringify(raw));
+  }
   function counter() {
     return { created: 0, updated: 0 };
   }
@@ -1961,7 +2459,14 @@
         const type = item.spec.type ? TYPES[item.spec.type] : aliasTargetType(item.spec, item.collection.name, byName);
         if (!type)
           continue;
-        item.variable = figma.variables.createVariable(String(item.spec.name), item.collection, type);
+        try {
+          item.variable = figma.variables.createVariable(String(item.spec.name), item.collection, type);
+        } catch (e) {
+          if (item.spec.type !== "duration")
+            throw e;
+          item.variable = figma.variables.createVariable(String(item.spec.name), item.collection, "FLOAT");
+          warnings.push('"' + item.spec.name + '": Figma has no timing variables here, created a number (ms)');
+        }
         index(item.variable, item.collection.name);
         counts.variables.created++;
         item.spec.created = true;
@@ -2070,6 +2575,12 @@
         return Number(raw);
       case "BOOLEAN":
         return raw === true || raw === "true";
+      case "TIMING":
+        if (typeof raw !== "number" && isNaN(Number(raw)))
+          throw new Error("expected a duration in ms, got " + JSON.stringify(raw));
+        return Number(raw) / 1000;
+      case "EASING":
+        return easingValue(raw);
       default:
         return String(raw);
     }
@@ -2235,6 +2746,9 @@
       connectors: [],
       keys: {},
       unnamed: {},
+      components: [],
+      slotKeys: {},
+      animations: [],
       requestId,
       total: countNodes(roots),
       lastProgress: 0
@@ -2269,6 +2783,14 @@
     }
     if (ctx.reactions.length)
       await applyBuildReactions(ctx.reactions, ctx.ids, ctx.warnings);
+    for (let i = 0;i < ctx.animations.length; i++) {
+      const a = ctx.animations[i];
+      try {
+        await applyAnimation(a.node, a.spec);
+      } catch (e) {
+        ctx.warnings.push(a.path + ": animation: " + (e.message || e));
+      }
+    }
     const connectors = await createConnectors(ctx);
     for (let i = 0;i < ctx.binds.length; i++)
       ctx.warnings.push(ctx.binds[i].path + ": bind needs a component or componentSet ancestor, ignored");
@@ -2297,12 +2819,23 @@
       n++;
       if (Array.isArray(s.children))
         n += countNodes(s.children);
+      const slots = slotLists(s);
+      for (let k = 0;k < slots.length; k++)
+        n += countNodes(slots[k]);
       if (Array.isArray(s.variants)) {
         for (let k = 0;k < s.variants.length; k++)
           n += countNodes([Object.assign({}, s.base || {}, s.variants[k])]);
       }
     }
     return n;
+  }
+  function slotLists(s) {
+    if (!s || !s.slots || typeof s.slots !== "object" || Array.isArray(s.slots))
+      return [];
+    return Object.keys(s.slots).map(function(k) {
+      const v = s.slots[k];
+      return Array.isArray(v) ? v : v ? [v] : [];
+    });
   }
   function progress(ctx) {
     if (!ctx.requestId)
@@ -2338,6 +2871,9 @@
       }
       if (Array.isArray(s.children))
         s.children.forEach(walk);
+      slotLists(s).forEach(function(list) {
+        list.forEach(walk);
+      });
       if (Array.isArray(s.variants)) {
         for (let i = 0;i < s.variants.length; i++)
           walk(Object.assign({}, s.base || {}, s.variants[i], { type: "component" }));
@@ -2416,6 +2952,9 @@
       case "component":
         node = type === "component" ? figma.createComponent() : figma.createFrame();
         break;
+      case "slot":
+        node = createSlot(ctx, path);
+        break;
       case "text":
         node = figma.createText();
         break;
@@ -2462,7 +3001,14 @@
       node.name = "icon/" + s.icon;
     else if (NAMED_BY_ROLE.indexOf(type) !== -1)
       ctx.unnamed[node.id] = true;
-    if (type === "frame" || type === "component")
+    if (type === "component") {
+      ctx.components.push(node);
+      try {
+        await setupFrame(node, s, ctx, path);
+      } finally {
+        ctx.components.pop();
+      }
+    } else if (type === "frame" || type === "slot")
       await setupFrame(node, s, ctx, path);
     else if (type === "slide")
       await setupFrame(node, s, ctx, path, true);
@@ -2471,7 +3017,7 @@
     else if (type === "componentset")
       await setupLayout(node, Object.assign({ layout: "row", wrap: true, gap: 16, padding: 16 }, s), ctx, path);
     else if (type === "text")
-      await setupText(node, s, ctx);
+      await setupText(node, s, ctx, path);
     else if (type === "image")
       await setupImage(node, s, ctx, path);
     else if (type === "line") {
@@ -2483,6 +3029,10 @@
     }
     if (type === "instance" && s.text && typeof s.text === "object")
       await overrideTexts(node, s.text, ctx);
+    if (type === "instance" && s.slots)
+      await fillSlots(node, s.slots, ctx, path);
+    if (type === "slot")
+      configureSlot(node, s, ctx, path);
     if (type === "componentset" && s.stroke === undefined) {
       const set = node;
       set.strokes = [solid2("#9747FF")];
@@ -2497,6 +3047,10 @@
       await applySpans(node, s, ctx, path);
     if (FIXED_LOOK.indexOf(type) === -1 && type !== "section" && type !== "slide")
       applySize(node, s, parentAuto, type, ctx, path);
+    applyLimits(node, s, ctx, path);
+    apply3d(node, s, ctx, path);
+    if (s.animation)
+      ctx.animations.push({ node, spec: s.animation, path });
     if (type === "component" && !s.variantOf)
       await addProperties(node, s.properties, ctx.binds.splice(bindStart), ctx, path);
     if (parent.layoutMode === "GRID")
@@ -2531,6 +3085,162 @@
     return node;
   }
   var NAMED_BY_ROLE = ["frame", "component", "text", "rect", "ellipse", "line", "image", "svg"];
+  var SLOT_SETTINGS = {
+    min: "minChildren",
+    max: "maxChildren",
+    stretch: "stretchChildOnInsert",
+    emptyByDefault: "displayEmptyByDefault",
+    preferredOnly: "allowPreferredValuesOnly"
+  };
+  function slotPropertyKeys(owner) {
+    try {
+      const defs = owner.componentPropertyDefinitions || {};
+      return Object.keys(defs).filter(function(k) {
+        return defs[k].type === "SLOT";
+      });
+    } catch (e) {
+      return [];
+    }
+  }
+  function createSlot(ctx, path) {
+    const comp = ctx.components[ctx.components.length - 1];
+    if (!comp)
+      throw codeError(path + ': a slot must be inside a component (type:"component" or a variant)', "BAD_ARGS");
+    if (typeof comp.createSlot !== "function")
+      throw codeError(path + ": slots need a newer Figma version", "UNSUPPORTED");
+    const before = slotPropertyKeys(comp);
+    const slot = comp.createSlot();
+    ctx.slotKeys[slot.id] = before;
+    return slot;
+  }
+  function configureSlot(node, s, ctx, path) {
+    const comp = ctx.components[ctx.components.length - 1];
+    if (!comp)
+      return;
+    const before = ctx.slotKeys[node.id] || [];
+    const refs = node.componentPropertyReferences || {};
+    let key = "";
+    const refKeys = Object.keys(refs);
+    for (let i = 0;i < refKeys.length && !key; i++)
+      if (slotPropertyKeys(comp).indexOf(refs[refKeys[i]]) !== -1)
+        key = refs[refKeys[i]];
+    if (!key) {
+      const now = slotPropertyKeys(comp);
+      for (let i = 0;i < now.length && !key; i++)
+        if (before.indexOf(now[i]) === -1)
+          key = now[i];
+    }
+    const settings = {};
+    const names = Object.keys(SLOT_SETTINGS);
+    for (let i = 0;i < names.length; i++)
+      if (s[names[i]] !== undefined)
+        settings[SLOT_SETTINGS[names[i]]] = s[names[i]];
+    if (!key) {
+      if (Object.keys(settings).length)
+        ctx.warnings.push(path + ": slot settings ignored (no slot property found on the component)");
+      return;
+    }
+    const edit = { name: node.name };
+    if (Object.keys(settings).length)
+      edit.slotSettings = settings;
+    if (typeof s.description === "string")
+      edit.description = s.description;
+    try {
+      comp.editComponentProperty(key, edit);
+    } catch (e) {
+      ctx.warnings.push(path + ": slot property: " + (e.message || e));
+    }
+  }
+  async function fillSlots(inst, slots, ctx, path) {
+    const all = inst.findAll(function(n) {
+      return n.type === "SLOT";
+    });
+    const names = Object.keys(slots);
+    for (let i = 0;i < names.length; i++) {
+      const name = names[i];
+      let slot = null;
+      for (let k = 0;k < all.length && !slot; k++)
+        if (all[k].name === name)
+          slot = all[k];
+      for (let k = 0;k < all.length && !slot; k++)
+        if (all[k].name.toLowerCase() === name.toLowerCase())
+          slot = all[k];
+      if (!slot) {
+        ctx.warnings.push(path + '.slots: no slot "' + name + '" in instance "' + inst.name + '"' + (all.length ? " (slots: " + all.map(function(n) {
+          return n.name;
+        }).join(", ") + ")" : " (its component has no slot)"));
+        continue;
+      }
+      const kids = slot.children.slice();
+      for (let k = 0;k < kids.length; k++)
+        kids[k].remove();
+      const list = Array.isArray(slots[name]) ? slots[name] : [slots[name]];
+      for (let k = 0;k < list.length; k++) {
+        try {
+          await createNode(list[k], slot, ctx, path + ".slots." + name + "[" + k + "]");
+        } catch (e) {
+          if (e.code === "TOO_LARGE" || e.code === "CANCELLED")
+            throw e;
+          ctx.warnings.push(path + ".slots." + name + "[" + k + "]: " + (e.message || e));
+        }
+      }
+    }
+  }
+  var LIMITS = { minW: "minWidth", maxW: "maxWidth", minH: "minHeight", maxH: "maxHeight" };
+  function applyLimits(node, s, ctx, path) {
+    const keys = Object.keys(LIMITS);
+    for (let i = 0;i < keys.length; i++) {
+      const v = s[keys[i]];
+      if (v === undefined)
+        continue;
+      try {
+        node[LIMITS[keys[i]]] = v === null ? null : Number(v);
+      } catch (e) {
+        ctx.warnings.push(path + ": " + keys[i] + " needs an auto-layout frame or a child of one, ignored");
+      }
+    }
+  }
+  var THREE_D = ["rotateX", "rotateY", "rotateZ", "translateZ"];
+  function originAxis(v) {
+    if (typeof v === "number")
+      return { unit: "PIXELS", value: v };
+    const str = String(v).trim().toLowerCase();
+    const named = { left: 0, top: 0, center: 50, right: 100, bottom: 100 };
+    if (named[str] !== undefined)
+      return { unit: "PERCENT", value: named[str] };
+    if (/%$/.test(str))
+      return { unit: "PERCENT", value: parseFloat(str) };
+    return { unit: "PIXELS", value: parseFloat(str) || 0 };
+  }
+  function apply3d(node, s, ctx, path) {
+    const has = THREE_D.some(function(k) {
+      return typeof s[k] === "number";
+    });
+    try {
+      if (has) {
+        if (!("transform3d" in node))
+          throw new Error("not available on this layer or in this Figma version");
+        node.transform3d = {
+          type: "FIXED_ORDER",
+          translateZ: s.translateZ || 0,
+          rotateX: s.rotateX || 0,
+          rotateY: s.rotateY || 0,
+          rotateZ: s.rotateZ || 0
+        };
+      }
+      if (s.origin !== undefined && "transformOrigin" in node) {
+        const o = Array.isArray(s.origin) ? s.origin : String(s.origin).split(/\s+/);
+        node.transformOrigin = { x: originAxis(o[0]), y: originAxis(o[1] === undefined ? o[0] : o[1]) };
+      }
+      if (typeof s.perspective === "number" || s.preserve3d !== undefined) {
+        if (!("scene3d" in node))
+          throw new Error("perspective and preserve3d go on a frame, component or instance");
+        node.scene3d = { perspective: typeof s.perspective === "number" ? s.perspective : 1000, preserve3d: !!s.preserve3d };
+      }
+    } catch (e) {
+      ctx.warnings.push(path + ": 3D transform: " + (e.message || e) + " (Figma 1.142+, beta)");
+    }
+  }
   var FIXED_LOOK = ["sticky", "shape", "table", "codeblock"];
   async function setupFrame(f, s, ctx, path, keepFills) {
     if (!keepFills)
@@ -2632,16 +3342,26 @@
       }
       if (s.padding !== undefined)
         await setPadding(f, s.padding);
-      const justify = { start: "MIN", center: "CENTER", end: "MAX", between: "SPACE_BETWEEN" };
+      const justify = { start: "MIN", center: "CENTER", end: "MAX", between: "SPACE_BETWEEN", evenly: "SPACE_EVENLY", around: "SPACE_AROUND" };
       const align = { start: "MIN", center: "CENTER", end: "MAX", baseline: "BASELINE" };
-      if (s.justify && justify[s.justify])
-        f.primaryAxisAlignItems = justify[s.justify];
+      if (s.justify && justify[s.justify]) {
+        try {
+          f.primaryAxisAlignItems = justify[s.justify];
+        } catch (e) {
+          f.primaryAxisAlignItems = "SPACE_BETWEEN";
+          ctx.warnings.push(path + ': justify "' + s.justify + '" needs a newer Figma version, used "between"');
+        }
+      }
       if (s.align && align[s.align])
         f.counterAxisAlignItems = align[s.align];
-      if (s.wrap && mode === "HORIZONTAL") {
-        f.layoutWrap = "WRAP";
-        if (s.rowGap !== undefined)
-          await setNumber(f, "counterAxisSpacing", s.rowGap);
+      if (s.wrap) {
+        try {
+          f.layoutWrap = "WRAP";
+          if (s.rowGap !== undefined)
+            await setNumber(f, "counterAxisSpacing", s.rowGap);
+        } catch (e) {
+          ctx.warnings.push(path + ": wrap on a column needs a newer Figma version, ignored");
+        }
       }
     } else if (s.w === undefined && s.width === undefined && s.size === undefined && f.type !== "SLIDE") {
       f.resize(100, 100);
@@ -2792,7 +3512,30 @@
       ctx.warnings.push(path + ": grid span: " + (e.message || e));
     }
   }
-  async function setupText(t, s, ctx) {
+  async function applyAxes(t, s, ctx, path) {
+    const axes = {};
+    if (s.axes && typeof s.axes === "object") {
+      const tags = Object.keys(s.axes);
+      for (let i = 0;i < tags.length; i++)
+        axes[tags[i]] = Number(s.axes[tags[i]]);
+    }
+    const w = weightAxis(s.weight);
+    if (w !== null && axes.wght === undefined)
+      axes.wght = w;
+    if (!Object.keys(axes).length)
+      return;
+    const current = t.fontName;
+    try {
+      t.fontName = { family: current.family, style: current.style, variationSettings: axes };
+    } catch (e) {
+      let known = null;
+      try {
+        known = figma.getFontFamilyVariationAxes(current.family);
+      } catch (err) {}
+      ctx.warnings.push(path + ": font axes ignored: " + (known ? '"' + current.family + '" has axes ' + known.join(", ") : '"' + current.family + '" is not a variable font (or Figma is older than 1.138)'));
+    }
+  }
+  async function setupText(t, s, ctx, path) {
     const wanted = fontKey(s, ctx);
     t.fontName = ctx.fonts[wanted.family + ":" + wanted.style] || { family: "Inter", style: "Regular" };
     const spans = Array.isArray(s.spans) ? s.spans : [];
@@ -2823,6 +3566,15 @@
       t.textTruncation = "ENDING";
       t.maxLines = s.maxLines;
     }
+    const wraps = { auto: "AUTO", balance: "BALANCE", pretty: "PRETTY" };
+    if (s.textWrap && wraps[s.textWrap]) {
+      try {
+        t.textWrapStyle = wraps[s.textWrap];
+      } catch (e) {
+        ctx.warnings.push(path + ": textWrap needs a newer Figma version, ignored");
+      }
+    }
+    await applyAxes(t, s, ctx, path);
     if (s.fill === undefined && s.color === undefined && !s.textStyle)
       t.fills = [solid2(ctx.defaults.color)];
     if (s.textStyle) {
@@ -3079,7 +3831,10 @@
     }
     if (typeof s.opacity === "number")
       node.opacity = s.opacity;
-    if ("effects" in node && (s.shadow !== undefined || s.blur !== undefined)) {
+    const wantsEffects = EFFECT_KEYS.some(function(k) {
+      return s[k] !== undefined;
+    });
+    if ("effects" in node && wantsEffects) {
       if (typeof s.shadow === "string" && s.shadow.indexOf("style:") === 0) {
         const style = await findStyle("effect", stripPrefix(s.shadow));
         await node.setEffectStyleIdAsync(style.id);
@@ -3088,19 +3843,99 @@
         const shadows = s.shadow === true ? [SHADOW_DEFAULT] : Array.isArray(s.shadow) ? s.shadow : s.shadow ? [s.shadow] : [];
         for (let i = 0;i < shadows.length; i++)
           effects.push(shadowEffect(shadows[i]));
-        if (typeof s.blur === "number")
-          effects.push({ type: "LAYER_BLUR", radius: s.blur, visible: true });
-        if (typeof s.backgroundBlur === "number")
-          effects.push({ type: "BACKGROUND_BLUR", radius: s.backgroundBlur, visible: true });
+        if (s.blur !== undefined && s.blur !== false)
+          effects.push(blurEffect("LAYER_BLUR", s.blur));
+        if (s.backgroundBlur !== undefined && s.backgroundBlur !== false)
+          effects.push(blurEffect("BACKGROUND_BLUR", s.backgroundBlur));
+        if (s.noise)
+          effects.push(noiseEffect(s.noise));
+        if (s.texture)
+          effects.push(textureEffect(s.texture));
+        if (s.glass)
+          effects.push(glassEffect(s.glass));
+        if (s.shader) {
+          const sh = await layerShader(s.shader);
+          if (sh.effect)
+            effects.push(sh.effect);
+          if (sh.paint && "fills" in node)
+            node.fills = (node.fills === figma.mixed ? [] : node.fills).concat([sh.paint]);
+        }
         node.effects = effects;
       }
     }
   }
+  var EFFECT_KEYS = ["shadow", "blur", "backgroundBlur", "noise", "texture", "glass", "shader"];
+  var BLUR_DIRECTIONS = {
+    down: [{ x: 0.5, y: 0 }, { x: 0.5, y: 1 }],
+    up: [{ x: 0.5, y: 1 }, { x: 0.5, y: 0 }],
+    right: [{ x: 0, y: 0.5 }, { x: 1, y: 0.5 }],
+    left: [{ x: 1, y: 0.5 }, { x: 0, y: 0.5 }]
+  };
+  function blurEffect(type, v) {
+    if (typeof v === "number")
+      return { type, radius: v, visible: true };
+    const o = v || {};
+    const radius = num(o.radius, o.end, 8);
+    const progressive = o.start !== undefined || o.direction !== undefined || Array.isArray(o.from);
+    if (!progressive)
+      return { type, radius, visible: true };
+    const dir = BLUR_DIRECTIONS[String(o.direction || "down").toLowerCase()] || BLUR_DIRECTIONS.down;
+    const vec = function(p, fallback) {
+      return Array.isArray(p) ? { x: Number(p[0]), y: Number(p[1]) } : fallback;
+    };
+    return {
+      type,
+      blurType: "PROGRESSIVE",
+      radius,
+      startRadius: num(o.start, undefined, 0),
+      startOffset: vec(o.from, dir[0]),
+      endOffset: vec(o.to, dir[1]),
+      visible: true
+    };
+  }
+  function noiseEffect(v) {
+    const o = v === true ? {} : v || {};
+    const type = String(o.type || "mono").toLowerCase();
+    const color = parseColor(o.color || "#00000040");
+    const effect = {
+      type: "NOISE",
+      noiseType: type === "duo" || type === "duotone" ? "DUOTONE" : type === "multi" || type === "multitone" ? "MULTITONE" : "MONOTONE",
+      color,
+      visible: true,
+      noiseSize: num(o.size, undefined, 1),
+      density: num(o.density, undefined, 0.5)
+    };
+    if (effect.noiseType === "DUOTONE")
+      effect.secondaryColor = parseColor(o.color2 || "#FFFFFF40");
+    if (effect.noiseType === "MULTITONE")
+      effect.opacity = num(o.opacity, undefined, 0.25);
+    return effect;
+  }
+  function textureEffect(v) {
+    const o = v === true ? {} : v || {};
+    return { type: "TEXTURE", visible: true, noiseSize: num(o.size, undefined, 2), radius: num(o.radius, undefined, 4), clipToShape: o.clip !== false };
+  }
+  function glassEffect(v) {
+    const o = v === true ? {} : v || {};
+    const unit = function(x, fallback) {
+      return Math.max(0, Math.min(1, num(x, undefined, fallback)));
+    };
+    return {
+      type: "GLASS",
+      visible: true,
+      lightIntensity: unit(o.light, 0.5),
+      lightAngle: num(o.angle, undefined, -45),
+      refraction: unit(o.refraction, 0.5),
+      depth: Math.max(1, num(o.depth, undefined, 20)),
+      dispersion: unit(o.dispersion, 0),
+      radius: num(o.frost, o.radius, 4)
+    };
+  }
   function shadowEffect(sh) {
-    const c = parseHex(sh.color || SHADOW_DEFAULT.color);
+    const c = parseColor(sh.color || SHADOW_DEFAULT.color);
     return {
       type: sh.inner ? "INNER_SHADOW" : "DROP_SHADOW",
-      color: { r: c.r, g: c.g, b: c.b, a: c.a },
+      color: c,
       offset: { x: num(sh.x, undefined, 0), y: num(sh.y, undefined, 4) },
       radius: num(sh.blur, undefined, 16),
       spread: num(sh.spread, undefined, 0),
@@ -3111,9 +3946,9 @@
   function stripPrefix(v) {
     return String(v).replace(/^(style|var):/, "");
   }
-  function solid2(hex) {
-    const c = parseHex(hex);
-    return { type: "SOLID", color: { r: c.r, g: c.g, b: c.b }, opacity: c.a };
+  function solid2(color) {
+    const c = parseColor(color);
+    return { type: "SOLID", color: paintColor(c), opacity: c.a };
   }
   async function setPaints(node, field, value, images) {
     if (typeof value === "string" && value.indexOf("style:") === 0) {
@@ -3143,8 +3978,7 @@
       const stops = v.gradient.map(function(c, i, all) {
         const hex = typeof c === "string" ? c : c.color;
         const pos = typeof c === "object" && typeof c.at === "number" ? c.at : all.length === 1 ? 0 : i / (all.length - 1);
-        const rgba = parseHex(hex);
-        return { position: pos, color: { r: rgba.r, g: rgba.g, b: rgba.b, a: rgba.a } };
+        return { position: pos, color: parseColor(hex) };
       });
       const radial = v.type === "radial";
       const a = (typeof v.angle === "number" ? v.angle : 90) * Math.PI / 180;
@@ -3168,6 +4002,8 @@
         return Object.assign({}, paint, { opacity: v.opacity });
       return paint;
     }
+    if (v && v.shader !== undefined)
+      return shaderPaint(v);
     if (v && typeof v.type === "string")
       return v;
     throw codeError("Invalid paint: " + JSON.stringify(v), "BAD_ARGS");
@@ -3486,7 +4322,7 @@
       const text = n.characters.length > 80 ? n.characters.slice(0, 77) + "…" : n.characters;
       parts.push(JSON.stringify(text));
       if (n.fontName !== figma.mixed)
-        parts.push(n.fontName.family + " " + n.fontName.style);
+        parts.push(n.fontName.family + " " + n.fontName.style + axesText(n.fontName));
       else
         parts.push("mixed fonts");
       if (n.fontSize !== figma.mixed)
@@ -3494,6 +4330,8 @@
       const lh = n.lineHeight;
       if (lh !== figma.mixed && lh.unit !== "AUTO")
         parts.push("lh:" + round(lh.value) + (lh.unit === "PERCENT" ? "%" : "px"));
+      if (n.textWrapStyle && n.textWrapStyle !== figma.mixed && n.textWrapStyle !== "AUTO")
+        parts.push("textWrap:" + String(n.textWrapStyle).toLowerCase());
       const ts = await styleName(n.textStyleId);
       if (ts)
         parts.push("textStyle:" + JSON.stringify(ts));
@@ -3515,7 +4353,8 @@
     if (n.effects && n.effects.length) {
       const es = await styleName(n.effectStyleId);
       parts.push("effects:" + (es ? JSON.stringify(es) : n.effects.map(function(e) {
-        return e.type.toLowerCase().replace("_shadow", "-shadow").replace("layer_", "").replace("background_", "bg-");
+        const name = e.type.toLowerCase().replace("_shadow", "-shadow").replace("layer_", "").replace("background_", "bg-");
+        return e.blurType === "PROGRESSIVE" ? name + "(progressive)" : name;
       }).join("+")));
     }
     if (n.type === "INSTANCE") {
@@ -3540,6 +4379,41 @@
         return k + ":" + (defs[k].variantOptions || []).join("|");
       }).join("; ") + "}");
     }
+    const limits = ["minWidth", "maxWidth", "minHeight", "maxHeight"].filter(function(k) {
+      return typeof n[k] === "number";
+    });
+    if (limits.length) {
+      parts.push(limits.map(function(k) {
+        return k.replace("Width", "W").replace("Height", "H") + ":" + round(n[k]);
+      }).join(" "));
+    }
+    const t3 = threeD(n);
+    if (t3)
+      parts.push(t3);
+    if (n.type === "SLOT") {
+      try {
+        if (n.limitViolations && n.limitViolations.length)
+          parts.push("slot-violations:" + n.limitViolations.join(",").toLowerCase());
+      } catch (e) {}
+    }
+    if (n.type === "COMPONENT" || n.type === "COMPONENT_SET") {
+      try {
+        const defs = n.componentPropertyDefinitions;
+        const slots = Object.keys(defs).filter(function(k) {
+          return defs[k].type === "SLOT";
+        });
+        if (slots.length)
+          parts.push("slots:" + slots.map(function(k) {
+            return k.split("#")[0];
+          }).join(","));
+      } catch (e) {}
+    }
+    try {
+      if (n.animationStyles && n.animationStyles.length)
+        parts.push("anim:" + n.animationStyles.map(function(a) {
+          return JSON.stringify(String(a.name).replace(/^motion\.preset_name\./, "").replace(/_/g, " "));
+        }).join(","));
+    } catch (e) {}
     if (n.boundVariables && Object.keys(n.boundVariables).length)
       parts.push("vars:" + Object.keys(n.boundVariables).join(","));
     return parts.join(" ");
@@ -3558,7 +4432,7 @@
     if (pad[0] || pad[1] || pad[2] || pad[3]) {
       out.push("pad:" + (pad[0] === pad[2] && pad[1] === pad[3] ? pad[0] === pad[1] ? pad[0] : pad[0] + "," + pad[1] : pad.join(",")));
     }
-    const names = { MIN: "start", CENTER: "center", MAX: "end", BASELINE: "baseline" };
+    const names = { MIN: "start", CENTER: "center", MAX: "end", BASELINE: "baseline", SPACE_EVENLY: "evenly", SPACE_AROUND: "around" };
     if (n.primaryAxisAlignItems !== "MIN" && n.primaryAxisAlignItems !== "SPACE_BETWEEN")
       out.push("justify:" + names[n.primaryAxisAlignItems]);
     if (n.counterAxisAlignItems !== "MIN")
@@ -3584,7 +4458,7 @@
     return visible.map(function(p) {
       if (p.type === "SOLID") {
         const bound = p.boundVariables && p.boundVariables.color ? "var" : "";
-        return (bound ? bound + ":" : "") + toHex(p.color, p.opacity);
+        return (bound ? bound + ":" : "") + (sourceColorCss(p.color && p.color.sourceColor, p.opacity) || toHex(p.color, p.opacity));
       }
       if (p.type === "IMAGE")
         return "image(" + String(p.scaleMode).toLowerCase() + ")";
@@ -3593,8 +4467,43 @@
           return toHex(s.color);
         }).join(",") + ")";
       }
+      if (p.type === "SHADER")
+        return "shader";
       return p.type.toLowerCase();
     }).join("+");
+  }
+  function axesText(f) {
+    const v = f && f.variationSettings;
+    if (!v)
+      return "";
+    const tags = Object.keys(v);
+    return tags.length ? " {" + tags.map(function(t) {
+      return t + ":" + round(v[t]);
+    }).join(",") + "}" : "";
+  }
+  function threeD(n) {
+    const out = [];
+    try {
+      const t = n.transform3d;
+      if (t && t.type === "FIXED_ORDER") {
+        const bits = [];
+        if (t.rotateX)
+          bits.push("rx" + round(t.rotateX));
+        if (t.rotateY)
+          bits.push("ry" + round(t.rotateY));
+        if (t.rotateZ)
+          bits.push("rz" + round(t.rotateZ));
+        if (t.translateZ)
+          bits.push("tz" + round(t.translateZ));
+        if (bits.length)
+          out.push("3d:" + bits.join(","));
+      } else if (t && t.type === "FREEFORM")
+        out.push("3d:freeform");
+      const sc = n.scene3d;
+      if (sc)
+        out.push("perspective:" + round(sc.perspective) + (sc.preserve3d ? " preserve3d" : ""));
+    } catch (e) {}
+    return out.join(" ");
   }
 
   // plugin/lib/export.ts
@@ -3708,6 +4617,19 @@
     }
     if (n.rotation && Math.abs(n.rotation) > 0.01 && n.type !== "TEXT")
       out.rotation = round(n.rotation);
+    if (n.type === "SLOT")
+      out.slot = true;
+    try {
+      const t = n.transform3d;
+      if (t && t.type === "FIXED_ORDER" && (t.rotateX || t.rotateY || t.rotateZ || t.translateZ)) {
+        out.transform3d = { rotateX: round(t.rotateX || 0), rotateY: round(t.rotateY || 0), rotateZ: round(t.rotateZ || 0), translateZ: round(t.translateZ || 0) };
+        const o = n.transformOrigin;
+        if (o && o.x && o.y)
+          out.transform3d.origin = [o.x.value + (o.x.unit === "PERCENT" ? "%" : "px"), o.y.value + (o.y.unit === "PERCENT" ? "%" : "px")];
+      }
+      if (n.scene3d)
+        out.scene3d = { perspective: round(n.scene3d.perspective), preserve3d: !!n.scene3d.preserve3d };
+    } catch (e) {}
     if (n.type === "INSTANCE") {
       const info = await instanceInfo(n);
       if (info)
@@ -3793,6 +4715,7 @@
       align: t.textAlignHorizontal,
       valign: t.textAlignVertical,
       truncate: t.textTruncation === "ENDING" ? t.maxLines || 1 : 0,
+      wrap: t.textWrapStyle && t.textWrapStyle !== figma.mixed && t.textWrapStyle !== "AUTO" ? String(t.textWrapStyle).toLowerCase() : undefined,
       segments: segments.map(function(s) {
         const fill = s.fills.filter(function(f) {
           return f.visible !== false;
@@ -3805,7 +4728,9 @@
           size: round(s.fontSize)
         };
         if (fill && fill.type === "SOLID")
-          seg.color = toHex(fill.color, fill.opacity);
+          seg.color = sourceColorCss(fill.color && fill.color.sourceColor, fill.opacity) || toHex(fill.color, fill.opacity);
+        if (s.fontName && s.fontName.variationSettings && Object.keys(s.fontName.variationSettings).length)
+          seg.axes = s.fontName.variationSettings;
         if (s.textDecoration !== "NONE")
           seg.decoration = s.textDecoration === "UNDERLINE" ? "underline" : "line-through";
         if (s.hyperlink && s.hyperlink.type === "URL")
@@ -3940,8 +4865,28 @@
         return item;
       });
     }
+    if (include.indexOf("shaders") !== -1) {
+      out.shaders = await shaderSummary();
+      counts.shaders = out.shaders.length;
+    }
+    if (include.indexOf("animations") !== -1) {
+      const m = figma.motion;
+      const list = [];
+      try {
+        const styles = m && typeof m.figmaAnimationStyles === "function" ? m.figmaAnimationStyles() : [];
+        for (let i = 0;i < styles.length; i++)
+          list.push({ name: String(styles[i].name).replace(/^motion\.preset_name\./, "").replace(/_/g, " "), kind: "figma", props: styles[i].props ? Object.keys(styles[i].props) : undefined });
+        if (typeof figma.getLocalCustomAnimationStylesAsync === "function") {
+          const custom = await figma.getLocalCustomAnimationStylesAsync();
+          for (let i = 0;i < custom.length; i++)
+            list.push({ name: custom[i].name, kind: "custom" });
+        }
+      } catch (e) {}
+      out.animations = list;
+      counts.animations = list.length;
+    }
     out.counts = counts;
-    out.usage = 'In build specs: fill:"style:<color name>", textStyle:"style:<text name>", shadow:"style:<effect name>", ' + 'fill:"var:<variable>", gap/padding/radius:"var:<number variable>", {type:"instance", component:"<component name>", props:{...}}.';
+    out.usage = 'In build specs: fill:"style:<color name>", textStyle:"style:<text name>", shadow:"style:<effect name>", ' + 'fill:"var:<variable>", gap/padding/radius:"var:<number variable>", {type:"instance", component:"<component name>", props:{...}, slots:{<slot>:[…]}}, ' + 'shader:"<shader>" or fill:{shader:"<shader>"} (include:["shaders"]), animation:"<style>" (include:["animations"]).';
     return out;
   }
   function paintValue(paints) {
@@ -3949,7 +4894,7 @@
       return "none";
     const p = paints[0];
     if (p.type === "SOLID")
-      return toHex(p.color, p.opacity);
+      return sourceColorCss(p.color && p.color.sourceColor, p.opacity) || toHex(p.color, p.opacity);
     if (p.type.indexOf("GRADIENT") === 0) {
       return p.type.replace("GRADIENT_", "").toLowerCase() + "-gradient(" + p.gradientStops.map(function(s) {
         return toHex(s.color);
@@ -3963,12 +4908,29 @@
         return "→ " + (byId[v.id] ? byId[v.id].name : v.id);
       if ("r" in v)
         return toHex(v);
+      if (v.color !== undefined)
+        return (v.color.type === "VARIABLE_ALIAS" ? "→ " + (byId[v.color.id] ? byId[v.color.id].name : v.color.id) : toHex(v.color)) + (typeof v.opacity === "number" ? " @" + round(v.opacity * 100) + "%" : "");
+      if (v.easingFunctionCubicBezier) {
+        const b = v.easingFunctionCubicBezier;
+        return "cubic-bezier(" + [b.x1, b.y1, b.x2, b.y2].map(round).join(", ") + ")";
+      }
+      if (typeof v.type === "string")
+        return v.type.toLowerCase();
     }
     return v;
   }
 
   // plugin/lib/tokens-export.ts
-  var TYPES2 = { COLOR: "color", FLOAT: "number", STRING: "string", BOOLEAN: "boolean" };
+  var TYPES2 = { COLOR: "color", FLOAT: "number", STRING: "string", BOOLEAN: "boolean", TIMING: "duration", EASING: "easing" };
+  var EASING_CSS = { LINEAR: "linear", EASE_IN: "ease-in", EASE_OUT: "ease-out", EASE_IN_AND_OUT: "ease-in-out" };
+  function easingCss(e) {
+    if (!e || typeof e !== "object")
+      return "ease";
+    const b = e.easingFunctionCubicBezier;
+    if (b)
+      return "cubic-bezier(" + [b.x1, b.y1, b.x2, b.y2].map(round).join(", ") + ")";
+    return EASING_CSS[e.type] || "ease";
+  }
   async function exportTokens(p) {
     const only = Array.isArray(p.collections) && p.collections.length ? p.collections : null;
     const collections = await figma.variables.getLocalVariableCollectionsAsync();
@@ -4009,10 +4971,19 @@
     const value = async function(raw, type) {
       if (raw && typeof raw === "object" && raw.type === "VARIABLE_ALIAS")
         return aliasOf(raw.id);
-      if (type === "COLOR" && raw && typeof raw === "object")
+      if (type === "COLOR" && raw && typeof raw === "object" && raw.color === undefined)
         return toHex(raw);
       if (type === "FLOAT")
         return round(Number(raw));
+      if (type === "TIMING")
+        return round(Number(raw) * 1000);
+      if (type === "EASING")
+        return easingCss(raw);
+      if (type === "COLOR" && raw && typeof raw === "object" && raw.color !== undefined) {
+        if (raw.color && raw.color.type === "VARIABLE_ALIAS")
+          return aliasOf(raw.color.id);
+        return toHex(raw.color, typeof raw.opacity === "number" ? raw.opacity : undefined);
+      }
       return raw;
     };
     const outCollections = [];
@@ -4718,6 +5689,7 @@
     wait_for_selection: waitForSelection,
     prototype,
     annotate,
+    motion,
     export_tree: exportTree,
     node_info: nodeInfo,
     roblox_tree: robloxTree,
@@ -4729,6 +5701,7 @@
   var EDITORS2 = {
     prototype: ["figma"],
     annotate: ["figma", "dev"],
+    motion: ["figma"],
     design_tokens: ["figma", "slides"],
     export_tokens: ["figma", "slides", "dev"]
   };
@@ -5106,10 +6079,19 @@
       families[f.family].push(f.style);
     }
     const limit = p.limit || 100;
+    const axesOf = typeof figma.getFontFamilyVariationAxes === "function" && filter ? figma.getFontFamilyVariationAxes : null;
     return {
       totalFamilies: order.length,
       families: order.slice(0, limit).map(function(family) {
-        return { family, styles: families[family] };
+        const out = { family, styles: families[family] };
+        if (axesOf) {
+          try {
+            const axes = axesOf(family);
+            if (axes && axes.length)
+              out.axes = axes;
+          } catch (e) {}
+        }
+        return out;
       })
     };
   }
