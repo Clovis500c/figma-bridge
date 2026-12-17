@@ -73,6 +73,12 @@ describe("build: effects", () => {
     const frosted = all(pg).find((n) => n.name === "Frosted")!;
     expect(frosted.effects).toEqual([{ type: "BACKGROUND_BLUR", radius: 20, visible: true }]);
   });
+
+  test("blur:null clears effects instead of adding a default blur", async () => {
+    const { pg } = setup();
+    await build({ spec: { name: "Plain", w: 10, h: 10, blur: null } });
+    expect(all(pg).find((n) => n.name === "Plain")!.effects).toEqual([]);
+  });
 });
 
 describe("build: colors", () => {
@@ -109,6 +115,17 @@ describe("build: 3D", () => {
     expect(card.transformOrigin).toEqual({ x: { unit: "PERCENT", value: 50 }, y: { unit: "PERCENT", value: 50 } });
   });
 
+  test("a single origin value centers the other axis, like CSS", async () => {
+    const { pg, figma } = setup();
+    const create = figma.createFrame;
+    figma.createFrame = () => Object.assign(create(), { transform3d: { type: "NONE" }, transformOrigin: null, scene3d: null });
+    await build({ spec: { layout: "row", children: [{ name: "A", rotateX: 10, origin: "bottom" }, { name: "B", rotateX: 10, origin: "left" }, { name: "C", rotateX: 10, origin: 20 }] } });
+    const o = (name: string) => all(pg).find((n) => n.name === name)!.transformOrigin;
+    expect(o("A")).toEqual({ x: { unit: "PERCENT", value: 50 }, y: { unit: "PERCENT", value: 100 } });
+    expect(o("B")).toEqual({ x: { unit: "PERCENT", value: 0 }, y: { unit: "PERCENT", value: 50 } });
+    expect(o("C")).toEqual({ x: { unit: "PIXELS", value: 20 }, y: { unit: "PERCENT", value: 50 } });
+  });
+
   test("older Figma: a warning, not a failure", async () => {
     setup();
     const r = await build({ spec: { name: "Card", w: 100, h: 60, rotateX: 10 } });
@@ -142,6 +159,35 @@ describe("build: slots", () => {
     expect(slot.layoutMode).toBe("VERTICAL");
     expect(slot.children!.map((c) => c.type)).toEqual(["TEXT"]);
     expect(edits).toEqual([["Slot#1:0", { name: "Content", slotSettings: { minChildren: 1, maxChildren: 3 } }]]);
+  });
+
+  test("a slot without settings sends no empty edit (Figma rejects it)", async () => {
+    const { figma } = setup();
+    const create = figma.createComponent;
+    const edits: any[] = [];
+    figma.createComponent = () => {
+      const comp = create();
+      const defs: Record<string, any> = {};
+      let slot: MockNode;
+      Object.assign(comp, {
+        get componentPropertyDefinitions() {
+          // Like Figma: the property follows the slot layer's name.
+          return slot ? { [slot.name + "#1:0"]: { type: "SLOT" } } : defs;
+        },
+        createSlot() {
+          slot = node("SLOT", { name: "Slot", children: [], effects: [], componentPropertyReferences: {} });
+          Object.defineProperty(slot.componentPropertyReferences, "slotContentId", { enumerable: true, get: () => slot.name + "#1:0" });
+          return slot;
+        },
+        editComponentProperty(key: string, v: any) {
+          edits.push([key, v]);
+        },
+      });
+      return comp;
+    };
+    const r = await build({ spec: { type: "component", name: "Card", children: [{ type: "slot", name: "Content" }] } });
+    expect(edits).toEqual([]);
+    expect(r.warnings ?? []).toEqual([]);
   });
 
   test("a slot outside a component is an error with a clear message", async () => {
@@ -239,12 +285,29 @@ describe("motion command", () => {
     ]);
   });
 
+  test("a failed video export says what to try", async () => {
+    const { pg } = setup();
+    const frame = node("FRAME", { name: "Hero", exportAsync: async () => { throw {}; } });
+    pg.appendChild(frame);
+    await expect(motion({ action: "export", nodeId: frame.id, format: "mp4" })).rejects.toMatchObject({ code: "EXPORT_FAILED" });
+  });
+
   test("unknown style names list what exists", async () => {
     const { pg, figma } = setup();
     figma.motion = { figmaAnimationStyles: () => [{ styleId: "pop", name: "Pop" }] };
     const frame = node("FRAME", { applyAnimationStyle: () => "x" });
     pg.appendChild(frame);
     await expect(motion({ action: "apply", nodeId: frame.id, style: "Slide" })).rejects.toThrow("Available: Pop");
+  });
+});
+
+describe("variable font axes in describe and export", () => {
+  test("the named style's defaults are left out", async () => {
+    const { meaningfulAxes } = await lib("util");
+    expect(meaningfulAxes({ family: "Inter", style: "Regular", variationSettings: { slnt: 0, wght: 400 } })).toBeNull();
+    expect(meaningfulAxes({ family: "Inter", style: "Semi Bold Italic", variationSettings: { slnt: 0, wght: 600, opsz: 14 } })).toBeNull();
+    expect(meaningfulAxes({ family: "Inter", style: "Semi Bold", variationSettings: { slnt: -5, wght: 550, wdth: 100 } })).toEqual({ slnt: -5, wght: 550 });
+    expect(meaningfulAxes({ family: "Inter", style: "Regular" })).toBeNull();
   });
 });
 

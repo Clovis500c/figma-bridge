@@ -92,12 +92,12 @@ describe("Motion tokens", () => {
   test("W3C duration and cubicBezier become timing and easing variables", () => {
     const set = normalizeTokens({
       motion: {
-        fast: { $type: "duration", $value: "0.15s" },
+        fast: { $type: "duration", $value: "0.07s" },
         standard: { $type: "cubicBezier", $value: [0.2, 0, 0, 1] },
       },
     });
     const vars = Object.fromEntries(set.collections[0]!.variables.map((v) => [v.name, v]));
-    expect(vars["motion/fast"]).toMatchObject({ type: "duration", values: { [Object.keys(vars["motion/fast"]!.values)[0]!]: 150 } });
+    expect(vars["motion/fast"]).toMatchObject({ type: "duration", values: { [Object.keys(vars["motion/fast"]!.values)[0]!]: 70 } });
     expect(Object.values(vars["motion/standard"]!.values)[0]).toEqual({ easing: [0.2, 0, 0, 1] });
     expect(vars["motion/standard"]!.type).toBe("easing");
     expect(set.warnings.join("\n")).not.toContain("cubicBezier");

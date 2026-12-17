@@ -213,6 +213,34 @@ export function parseFont(font: any, weight?: any, fallbackFamily?: string): Fon
   return { family: family, style: style };
 }
 
+/**
+ * A variable font's axes that change something: Figma reports every axis (Inter Regular is {slnt:0, wght:400}),
+ * so the defaults of the named style are left out. Returns null when nothing is left.
+ */
+export function meaningfulAxes(font: any): { [tag: string]: number } | null {
+  const v = font && font.variationSettings;
+  if (!v) return null;
+  const styleWeight = (function () {
+    const base = String(font.style || "").replace(/\s*italic\s*/i, "").trim() || "Regular";
+    const keys = Object.keys(WEIGHTS);
+    for (let i = 0; i < keys.length; i++) if (WEIGHTS[keys[i]].toLowerCase() === base.toLowerCase()) return Number(keys[i]);
+    return null;
+  })();
+  const out: { [tag: string]: number } = {};
+  const tags = Object.keys(v);
+  for (let i = 0; i < tags.length; i++) {
+    const tag = tags[i];
+    const n = Number(v[tag]);
+    if ((tag === "slnt" || tag === "ital") && n === 0) continue;
+    if (tag === "wdth" && n === 100) continue;
+    if (tag === "wght" && styleWeight !== null && n === styleWeight) continue;
+    // opsz follows the font size by default.
+    if (tag === "opsz") continue;
+    out[tag] = n;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 /** A numeric weight between the named ones (550, 450): the exact value for a variable font's wght axis. */
 export function weightAxis(weight: any): number | null {
   if (weight === undefined || weight === null || weight === "") return null;

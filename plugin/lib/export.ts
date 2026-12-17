@@ -2,7 +2,7 @@
 // into HTML or React. Visual CSS comes from getCSSAsync; layout and sizing are read directly
 // so auto-layout maps to flexbox (Figma's own CSS hard-codes every size in px).
 import { sourceColorCss } from "./color";
-import { codeError, getNode, round, toHex } from "./util";
+import { codeError, getNode, meaningfulAxes, round, toHex } from "./util";
 
 const MAX_NODES = 1500;
 const MAX_ASSET_BYTES = 40 << 20;
@@ -235,7 +235,8 @@ function textOf(t: TextNode) {
         size: round(s.fontSize),
       };
       if (fill && fill.type === "SOLID") seg.color = sourceColorCss(fill.color && fill.color.sourceColor, fill.opacity) || toHex(fill.color, fill.opacity);
-      if (s.fontName && s.fontName.variationSettings && Object.keys(s.fontName.variationSettings).length) seg.axes = s.fontName.variationSettings;
+      const axes = meaningfulAxes(s.fontName);
+      if (axes) seg.axes = axes;
       if (s.textDecoration !== "NONE") seg.decoration = s.textDecoration === "UNDERLINE" ? "underline" : "line-through";
       if (s.hyperlink && s.hyperlink.type === "URL") seg.link = s.hyperlink.value;
       if (s.letterSpacing && s.letterSpacing.value) seg.letterSpacing = s.letterSpacing.unit === "PERCENT" ? round(s.letterSpacing.value / 100) + "em" : round(s.letterSpacing.value) + "px";
@@ -259,7 +260,7 @@ async function instanceInfo(n: InstanceNode): Promise<any> {
   const keys = Object.keys(defs);
   for (let i = 0; i < keys.length; i++) {
     const d = defs[keys[i]];
-    if (d.type === "INSTANCE_SWAP") continue;
+    if (d.type === "INSTANCE_SWAP" || (d.type as string) === "SLOT") continue;
     props[keys[i].split("#")[0]] = d.value as string | boolean;
   }
   const info: any = { name: set || main.name, props: props };

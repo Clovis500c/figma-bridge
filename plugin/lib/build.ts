@@ -439,9 +439,12 @@ function configureSlot(node: SceneNode, s: any, ctx: Ctx, path: string) {
     if (Object.keys(settings).length) ctx.warnings.push(path + ": slot settings ignored (no slot property found on the component)");
     return;
   }
-  const edit: any = { name: node.name };
+  // Figma renames the property along with the slot layer, and rejects an edit that changes nothing.
+  const edit: any = {};
+  if (key.split("#")[0] !== node.name) edit.name = node.name;
   if (Object.keys(settings).length) edit.slotSettings = settings;
   if (typeof s.description === "string") edit.description = s.description;
+  if (!Object.keys(edit).length) return;
   try {
     comp.editComponentProperty(key, edit);
   } catch (e) {
@@ -534,8 +537,18 @@ function apply3d(node: any, s: any, ctx: Ctx, path: string) {
       };
     }
     if (s.origin !== undefined && "transformOrigin" in node) {
-      const o = Array.isArray(s.origin) ? s.origin : String(s.origin).split(/\s+/);
-      node.transformOrigin = { x: originAxis(o[0]), y: originAxis(o[1] === undefined ? o[0] : o[1]) };
+      const o = Array.isArray(s.origin) ? s.origin : String(s.origin).trim().split(/\s+/);
+      let ox = o[0];
+      let oy = o[1];
+      // Like CSS: one value sets x (or y for top/bottom), the other axis stays centered.
+      if (oy === undefined) {
+        const k = String(ox).toLowerCase();
+        if (k === "top" || k === "bottom") {
+          oy = ox;
+          ox = "center";
+        } else oy = "center";
+      }
+      node.transformOrigin = { x: originAxis(ox), y: originAxis(oy) };
     }
     if (typeof s.perspective === "number" || s.preserve3d !== undefined) {
       if (!("scene3d" in node)) throw new Error("perspective and preserve3d go on a frame, component or instance");
@@ -656,13 +669,15 @@ async function setupLayout(f: FrameNode | ComponentSetNode, s: any, ctx: Ctx, pa
     }
     if (s.align && align[s.align]) f.counterAxisAlignItems = align[s.align];
     if (s.wrap) {
+      let wrapped = true;
       try {
         // Vertical wrap (columns that flow to the right) arrived in Figma 1.140.
         f.layoutWrap = "WRAP";
-        if (s.rowGap !== undefined) await setNumber(f, "counterAxisSpacing", s.rowGap);
       } catch (e) {
+        wrapped = false;
         ctx.warnings.push(path + ": wrap on a column needs a newer Figma version, ignored");
       }
+      if (wrapped && s.rowGap !== undefined) await setNumber(f, "counterAxisSpacing", s.rowGap);
     }
   } else if (s.w === undefined && s.width === undefined && s.size === undefined && (f as any).type !== "SLIDE") {
     f.resize(100, 100);
@@ -1126,8 +1141,8 @@ async function applyVisuals(node: any, s: any, ctx: Ctx, type: string) {
       const effects: Effect[] = [];
       const shadows = s.shadow === true ? [SHADOW_DEFAULT] : Array.isArray(s.shadow) ? s.shadow : s.shadow ? [s.shadow] : [];
       for (let i = 0; i < shadows.length; i++) effects.push(shadowEffect(shadows[i]));
-      if (s.blur !== undefined && s.blur !== false) effects.push(blurEffect("LAYER_BLUR", s.blur));
-      if (s.backgroundBlur !== undefined && s.backgroundBlur !== false) effects.push(blurEffect("BACKGROUND_BLUR", s.backgroundBlur));
+      if (s.blur !== undefined && s.blur !== null && s.blur !== false) effects.push(blurEffect("LAYER_BLUR", s.blur));
+      if (s.backgroundBlur !== undefined && s.backgroundBlur !== null && s.backgroundBlur !== false) effects.push(blurEffect("BACKGROUND_BLUR", s.backgroundBlur));
       if (s.noise) effects.push(noiseEffect(s.noise));
       if (s.texture) effects.push(textureEffect(s.texture));
       if (s.glass) effects.push(glassEffect(s.glass));

@@ -175,7 +175,17 @@ export async function motion(p: any) {
       if (p.quality && format !== "GIF") settings.quality = String(p.quality).toUpperCase();
       if (p.loop !== undefined && format === "GIF") settings.loopCount = p.loop === true ? 0 : Number(p.loop);
       if (p.width) settings.constraint = { type: "WIDTH", value: p.width };
-      const bytes: Uint8Array = await frame.exportAsync(settings);
+      let bytes: Uint8Array;
+      try {
+        bytes = await frame.exportAsync(settings);
+      } catch (e) {
+        // Figma's video renderer fails with an empty or vague message ("Video export failed").
+        const why = e && (e as any).message ? String((e as any).message) : "no reason given";
+        throw codeError(
+          "Figma could not render the " + format + " (" + why + "). Figma's video export sometimes fails until the file is reopened: try again, a GIF, or File → Export in Figma.",
+          "EXPORT_FAILED",
+        );
+      }
       return { bytes: bytes, format: format, name: frame.name, nodeId: frame.id };
     }
     default:

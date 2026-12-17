@@ -327,6 +327,35 @@
     }
     return { family, style };
   }
+  function meaningfulAxes(font) {
+    const v = font && font.variationSettings;
+    if (!v)
+      return null;
+    const styleWeight = function() {
+      const base = String(font.style || "").replace(/\s*italic\s*/i, "").trim() || "Regular";
+      const keys = Object.keys(WEIGHTS);
+      for (let i = 0;i < keys.length; i++)
+        if (WEIGHTS[keys[i]].toLowerCase() === base.toLowerCase())
+          return Number(keys[i]);
+      return null;
+    }();
+    const out = {};
+    const tags = Object.keys(v);
+    for (let i = 0;i < tags.length; i++) {
+      const tag = tags[i];
+      const n = Number(v[tag]);
+      if ((tag === "slnt" || tag === "ital") && n === 0)
+        continue;
+      if (tag === "wdth" && n === 100)
+        continue;
+      if (tag === "wght" && styleWeight !== null && n === styleWeight)
+        continue;
+      if (tag === "opsz")
+        continue;
+      out[tag] = n;
+    }
+    return Object.keys(out).length ? out : null;
+  }
   function weightAxis(weight) {
     if (weight === undefined || weight === null || weight === "")
       return null;
@@ -776,7 +805,13 @@
           settings.loopCount = p.loop === true ? 0 : Number(p.loop);
         if (p.width)
           settings.constraint = { type: "WIDTH", value: p.width };
-        const bytes = await frame.exportAsync(settings);
+        let bytes;
+        try {
+          bytes = await frame.exportAsync(settings);
+        } catch (e) {
+          const why = e && e.message ? String(e.message) : "no reason given";
+          throw codeError("Figma could not render the " + format + " (" + why + "). Figma's video export sometimes fails until the file is reopened: try again, a GIF, or File → Export in Figma.", "EXPORT_FAILED");
+        }
         return { bytes, format, name: frame.name, nodeId: frame.id };
       }
       default:
@@ -3140,11 +3175,15 @@
         ctx.warnings.push(path + ": slot settings ignored (no slot property found on the component)");
       return;
     }
-    const edit = { name: node.name };
+    const edit = {};
+    if (key.split("#")[0] !== node.name)
+      edit.name = node.name;
     if (Object.keys(settings).length)
       edit.slotSettings = settings;
     if (typeof s.description === "string")
       edit.description = s.description;
+    if (!Object.keys(edit).length)
+      return;
     try {
       comp.editComponentProperty(key, edit);
     } catch (e) {
@@ -3229,8 +3268,18 @@
         };
       }
       if (s.origin !== undefined && "transformOrigin" in node) {
-        const o = Array.isArray(s.origin) ? s.origin : String(s.origin).split(/\s+/);
-        node.transformOrigin = { x: originAxis(o[0]), y: originAxis(o[1] === undefined ? o[0] : o[1]) };
+        const o = Array.isArray(s.origin) ? s.origin : String(s.origin).trim().split(/\s+/);
+        let ox = o[0];
+        let oy = o[1];
+        if (oy === undefined) {
+          const k = String(ox).toLowerCase();
+          if (k === "top" || k === "bottom") {
+            oy = ox;
+            ox = "center";
+          } else
+            oy = "center";
+        }
+        node.transformOrigin = { x: originAxis(ox), y: originAxis(oy) };
       }
       if (typeof s.perspective === "number" || s.preserve3d !== undefined) {
         if (!("scene3d" in node))
@@ -3355,13 +3404,15 @@
       if (s.align && align[s.align])
         f.counterAxisAlignItems = align[s.align];
       if (s.wrap) {
+        let wrapped = true;
         try {
           f.layoutWrap = "WRAP";
-          if (s.rowGap !== undefined)
-            await setNumber(f, "counterAxisSpacing", s.rowGap);
         } catch (e) {
+          wrapped = false;
           ctx.warnings.push(path + ": wrap on a column needs a newer Figma version, ignored");
         }
+        if (wrapped && s.rowGap !== undefined)
+          await setNumber(f, "counterAxisSpacing", s.rowGap);
       }
     } else if (s.w === undefined && s.width === undefined && s.size === undefined && f.type !== "SLIDE") {
       f.resize(100, 100);
@@ -3843,9 +3894,9 @@
         const shadows = s.shadow === true ? [SHADOW_DEFAULT] : Array.isArray(s.shadow) ? s.shadow : s.shadow ? [s.shadow] : [];
         for (let i = 0;i < shadows.length; i++)
           effects.push(shadowEffect(shadows[i]));
-        if (s.blur !== undefined && s.blur !== false)
+        if (s.blur !== undefined && s.blur !== null && s.blur !== false)
           effects.push(blurEffect("LAYER_BLUR", s.blur));
-        if (s.backgroundBlur !== undefined && s.backgroundBlur !== false)
+        if (s.backgroundBlur !== undefined && s.backgroundBlur !== null && s.backgroundBlur !== false)
           effects.push(blurEffect("BACKGROUND_BLUR", s.backgroundBlur));
         if (s.noise)
           effects.push(noiseEffect(s.noise));
@@ -4364,7 +4415,9 @@
         parts.push("of:" + JSON.stringify(setName));
       }
       const props = n.componentProperties;
-      const keys = Object.keys(props);
+      const keys = Object.keys(props).filter(function(k) {
+        return props[k].type !== "SLOT";
+      });
       if (keys.length) {
         parts.push("{" + keys.slice(0, 8).map(function(k) {
           return k.split("#")[0] + "=" + props[k].value;
@@ -4473,7 +4526,7 @@
     }).join("+");
   }
   function axesText(f) {
-    const v = f && f.variationSettings;
+    const v = meaningfulAxes(f);
     if (!v)
       return "";
     const tags = Object.keys(v);
@@ -4729,8 +4782,9 @@
         };
         if (fill && fill.type === "SOLID")
           seg.color = sourceColorCss(fill.color && fill.color.sourceColor, fill.opacity) || toHex(fill.color, fill.opacity);
-        if (s.fontName && s.fontName.variationSettings && Object.keys(s.fontName.variationSettings).length)
-          seg.axes = s.fontName.variationSettings;
+        const axes = meaningfulAxes(s.fontName);
+        if (axes)
+          seg.axes = axes;
         if (s.textDecoration !== "NONE")
           seg.decoration = s.textDecoration === "UNDERLINE" ? "underline" : "line-through";
         if (s.hyperlink && s.hyperlink.type === "URL")
@@ -4758,7 +4812,7 @@
     const keys = Object.keys(defs);
     for (let i = 0;i < keys.length; i++) {
       const d = defs[keys[i]];
-      if (d.type === "INSTANCE_SWAP")
+      if (d.type === "INSTANCE_SWAP" || d.type === "SLOT")
         continue;
       props[keys[i].split("#")[0]] = d.value;
     }

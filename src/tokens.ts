@@ -331,7 +331,7 @@ function fromW3c(input: Obj, opts: NormalizeOptions): TokenSet {
         case "fontWeight":
           return typeof v === "number" ? v : typeof v === "string" ? v : null;
         case "duration":
-          if (typeof v === "string" && /^[\d.]+s$/.test(v.trim())) return parseFloat(v) * 1000;
+          if (typeof v === "string" && /^[\d.]+s$/.test(v.trim())) return Math.round(parseFloat(v) * 1e6) / 1000;
           return dimension(typeof v === "string" ? v.replace(/ms$/, "") : isObj(v) ? (v.unit === "s" ? v.value * 1000 : v.value) : v);
         case "cubicBezier":
           if (Array.isArray(v) && v.length === 4 && v.every((x) => typeof x === "number")) return { easing: v as number[] };

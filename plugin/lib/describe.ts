@@ -1,6 +1,6 @@
 // Compact, token-cheap outline of a node tree: one line per layer.
 import { sourceColorCss } from "./color";
-import { getNode, isAutoLayout, round, styleName, toHex } from "./util";
+import { getNode, isAutoLayout, meaningfulAxes, round, styleName, toHex } from "./util";
 
 export async function describe(p: any) {
   let targets: BaseNode[];
@@ -103,7 +103,10 @@ async function line(n: any): Promise<string> {
       parts.push("of:" + JSON.stringify(setName));
     }
     const props = n.componentProperties;
-    const keys = Object.keys(props);
+    // Slot properties have no value: their content is the slot's children.
+    const keys = Object.keys(props).filter(function (k) {
+      return props[k].type !== "SLOT";
+    });
     if (keys.length) {
       parts.push(
         "{" +
@@ -219,7 +222,7 @@ async function paintsText(n: any, field: string, styleField: string): Promise<st
 }
 
 function axesText(f: any): string {
-  const v = f && f.variationSettings;
+  const v = meaningfulAxes(f);
   if (!v) return "";
   const tags = Object.keys(v);
   return tags.length ? " {" + tags.map(function (t) {
