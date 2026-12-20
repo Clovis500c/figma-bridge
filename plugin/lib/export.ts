@@ -2,7 +2,7 @@
 // into HTML or React. Visual CSS comes from getCSSAsync; layout and sizing are read directly
 // so auto-layout maps to flexbox (Figma's own CSS hard-codes every size in px).
 import { sourceColorCss } from "./color";
-import { codeError, getNode, meaningfulAxes, round, toHex } from "./util";
+import { breathe, codeError, getNode, meaningfulAxes, round, toHex } from "./util";
 
 const MAX_NODES = 1500;
 const MAX_ASSET_BYTES = 40 << 20;
@@ -107,6 +107,7 @@ function tracks(list: any[]): string[] {
 
 async function walk(n: any, parent: any, ctx: Ctx): Promise<any> {
   ctx.count++;
+  await breathe();
   const box = n.absoluteBoundingBox || { x: 0, y: 0, width: n.width || 0, height: n.height || 0 };
   const pbox = parent && parent.absoluteBoundingBox;
   const out: any = {

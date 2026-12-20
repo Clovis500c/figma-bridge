@@ -57,7 +57,8 @@ if (pairingEnabled()) {
   }
 }
 
-const bridge = new Bridge({ port: PORT, channel: CHANNEL, version: VERSION, log, pluginToken: PLUGIN_TOKEN });
+const PROFILE = process.env.FIGMA_BRIDGE_PROFILE === "1";
+const bridge = new Bridge({ port: PORT, channel: CHANNEL, version: VERSION, log, pluginToken: PLUGIN_TOKEN, profile: PROFILE });
 bridge.start();
 
 // Restarting the AI client updates the Figma plugin too: keep ~/.figma-bridge/plugin in step with this server.
@@ -106,6 +107,9 @@ async function track(name: string, summary: string, fn: () => Promise<ToolResult
   try {
     const result = await fn();
     log(`${name} ok ${Math.round(performance.now() - t0)}ms ${summary}`);
+    // FIGMA_BRIDGE_PROFILE=1: the step timings of each plugin command this tool sent, after the result.
+    const profiles = PROFILE ? callTarget.getStore()?.profiles : undefined;
+    if (profiles?.length) result.content.push({ type: "text", text: JSON.stringify({ profile: profiles }) });
     return result;
   } catch (e) {
     log(`${name} ERROR ${Math.round(performance.now() - t0)}ms ${summary} :: ${(e as Error)?.message ?? e}`);
@@ -229,10 +233,12 @@ const WORKFLOW = [
 
 const RUN_SCRIPT_GUIDE = [
   "run_script runs the body of an async function in the plugin main thread: `figma` global, top-level await, `return` a small JSON value (nodes come back as {id,name,type}). console.log is returned as `logs`.",
-  "Helpers: utils.loadFonts('Inter:Bold', …), utils.node(id), utils.page(name), utils.hex('#hex'), utils.solid('#hex', opacity?), utils.build(spec, {parentId}), utils.describe(nodeOrId, depth), utils.breathe() inside long loops.",
+  "Helpers: utils.loadFonts('Inter:Bold', …), utils.node(id), utils.page(name), utils.hex('#hex'), utils.solid('#hex', opacity?), utils.build(spec, {parentId}), utils.describe(nodeOrId, depth), await utils.each(items, fn) / utils.map(items, fn).",
+  "Freezes: the plugin shares Figma's thread, so synchronous work freezes the canvas. Every for / for…of / while / do loop of the script (and of async functions in it) pauses on its own every 250 ms, so Figma keeps repainting. Callbacks of forEach, map, filter or sort cannot pause: for long lists write a for…of loop or await utils.each(nodes, fn) instead. A one-line loop body without braces pauses only when it ends with ';'.",
+  "A single big API call (findAll on a huge page, exportAsync) cannot be split: prefer findAllWithCriteria({types}), and a node or page instead of the whole file.",
   "lib.<name>(args) runs a snippet saved with the snippets tool: save anything you write twice.",
   "Rules: load fonts before editing text; pages load on demand (await figma.setCurrentPageAsync / getNodeByIdAsync); keep results small (ids and names, not whole nodes).",
-  "Errors come back as {ok:false, error, line, stack}. A script cannot be interrupted: after CANCELLED or a timeout, check the file before retrying.",
+  "Errors come back as {ok:false, error, line, stack}. Cancel in the plugin or a timeout stops the script at its next loop pause; work done before stays in the file, so check it before retrying.",
   "Prefer build for new layouts: one declarative call instead of many imperative steps.",
   "Recent Plugin API (2026) you may not know: componentNode.createSlot() / SlotNode; figma.listAvailableShaders() + importShaderById() and {type:'SHADER'} paints/effects; figma.motion.figmaAnimationStyles(), node.applyAnimationStyle(styleId, {duration}), node.timelines, exportAsync({format:'MP4'|'GIF'|'WEBM'}); fontName.variationSettings + figma.getFontFamilyVariationAxes(family); textWrapStyle 'BALANCE'|'PRETTY'; primaryAxisAlignItems 'SPACE_EVENLY'|'SPACE_AROUND'; layoutWrap on vertical frames; figma.util.rgba('oklch(…)') keeps sourceColor; node.transform3d / transformOrigin / scene3d (beta); NOISE, TEXTURE, GLASS and progressive blur effects; variables of type TIMING and EASING.",
 ];
@@ -330,11 +336,11 @@ server.registerTool(
     description:
       "Execute JavaScript in the Figma plugin main thread (full Plugin API via `figma`). The code is the body of an async " +
       "function: use top-level await and `return` the output (JSON-serialized; a single expression is returned automatically). " +
-      "Helpers: utils.loadFonts, utils.node, utils.page, utils.hex, utils.solid, utils.build, utils.describe, " +
-      "utils.breathe (await it inside long loops so Figma keeps repainting instead of freezing); lib.<snippet>(args); " +
+      "Helpers: utils.loadFonts, utils.node, utils.page, utils.hex, utils.solid, utils.build, utils.describe, utils.each, utils.map; lib.<snippet>(args). " +
+      "Loops pause every 250 ms so Figma never freezes: for long lists use for…of or await utils.each(items, fn), not forEach/map callbacks. " +
       "console.log is captured. On error returns {ok:false, error, line, stack}. Prefer build for creating new layouts. " +
       "Load fonts before editing text; pages load on demand (await figma.setCurrentPageAsync / getNodeByIdAsync); return ids and names, not whole nodes. " +
-      "If the user presses Cancel in the plugin you get code CANCELLED, but a script cannot be interrupted and may still finish: check the file before retrying.",
+      "Cancel in the plugin (code CANCELLED) or a timeout stops the script at its next loop iteration: check the file before retrying.",
     inputSchema: {
       code: z.string().min(1).describe("Script body, e.g. `const f = figma.createFrame(); f.name = 'Card'; return f.id`"),
       timeoutMs: z.number().int().min(1_000).max(120_000).optional().describe("Default 30000, max 120000"),

@@ -727,8 +727,10 @@ function connect() {
   };
   sock.onmessage = (ev) => {
     let msg;
+    const recvAt = Date.now();
     try { msg = decode(ev.data); } catch (e) { return; }
     if (!msg) return;
+    msg.recvAt = recvAt;
     if (msg.t === "welcome") {
       clearTimeout(handshakeTimer);
       if (msg.bridge !== "figma-bridge") { sock.onclose = null; sock.close(); ws = null; return scheduleRetry("foreign"); }
@@ -880,8 +882,15 @@ async function onRequest(msg) {
     return onResult({ t: "res", id: msg.id, ok: false, code: "BAD_IMAGE", error: "Could not decode the image: " + (e && e.message || e) });
   }
   if (msg.method === "run_script") params = withoutKnownLibrary(params);
+  if (params._profile) {
+    profIn.set(msg.id, Date.now() - msg.recvAt);
+    params = Object.assign({}, params, { _uiAt: Date.now() });
+  }
   toPlugin({ t: "req", id: msg.id, method: msg.method, params, timeoutMs: msg.timeoutMs });
 }
+
+// FIGMA_BRIDGE_PROFILE=1: ms from the WebSocket frame to the plugin thread (decode, image bytes), per request.
+const profIn = new Map();
 
 // The snippet library (MBs once asset snippets hold base64) is cloned into Figma's own thread with every
 // message: only let it through when the plugin thread does not hold that version yet.
@@ -903,6 +912,14 @@ function onResult(res) {
     if (late) { late.lateNote = res.ok ? "Finished in the background after the cancel" : ""; renderLog(); }
     return;
   }
+  const prof = res.profile;
+  let t = Date.now();
+  if (prof) {
+    prof.toUi = t - prof.postAt;
+    delete prof.postAt;
+    prof.uiIn = profIn.get(res.id);
+    profIn.delete(res.id);
+  }
   const entry = running.get(res.id);
   if (entry) {
     running.delete(res.id);
@@ -917,9 +934,16 @@ function onResult(res) {
     packet(res.ok ? "ok" : "err");
     render();
   }
+  if (prof) { prof.uiRender = Date.now() - t; t = Date.now(); }
   if (res.ok && res.result && res.result.bytes instanceof Uint8Array) {
     res.result.bytesB64 = bytesToB64(res.result.bytes);
     delete res.result.bytes;
+  }
+  if (prof) {
+    prof.base64 = Date.now() - t;
+    t = Date.now();
+    prof.replyChars = JSON.stringify(res).length;
+    prof.encode = Date.now() - t;
   }
   send(res);
 }
@@ -943,11 +967,11 @@ function packet(kind) {
   };
 }
 
-// Answers the agent right away; the plugin stops long commands (build) at their next step,
-// but a running script cannot be interrupted and finishes in the background.
+// Answers the agent right away; the plugin stops build at its next layer and a script at its next loop
+// pause (code outside loops still finishes in the background).
 function cancelRequest(e) {
   if (!running.has(e.id)) return;
-  onResult({ t: "res", id: e.id, ok: false, code: "CANCELLED", error: "Cancelled by the user in Figma. A running script may still finish in the background: check the file before retrying." });
+  onResult({ t: "res", id: e.id, ok: false, code: "CANCELLED", error: "Cancelled by the user in Figma. A script stops at its next loop iteration; work done before stays: check the file before retrying." });
   cancelled.add(e.id);
   toPlugin({ t: "cancel", id: e.id });
   toast("Cancelled");

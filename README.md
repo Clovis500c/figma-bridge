@@ -147,9 +147,7 @@ Clients that support MCP prompts also offer ready-made workflows: **new-screen**
 **reproduce-screenshot**, **import-website**, **figma-to-code**, **audit-and-fix** and **figma-to-roblox**. Ready-made specs and tokens are
 in [examples/](examples).
 
-When your agent needs you to point at something, the plugin shows **Your agent is waiting** until you select it.
-A running command has a **Cancel** button: `build` stops at the next layer, but a script cannot be interrupted and
-finishes in the background.
+A running command has a **Cancel** button: `build` stops at the next layer and a script at its next loop iteration.
 
 To reopen the plugin later, use **Ctrl+Alt+P** or the **Figma Bridge** button in the right panel.
 
@@ -219,7 +217,8 @@ described in [docs/publishing.md](docs/publishing.md).
 Options: `FIGMA_BRIDGE_PORT` (default `3055`), `FIGMA_BRIDGE_CHANNEL`, `FIGMA_BRIDGE_OUT`, `FIGMA_BRIDGE_SNIPPETS`,
 `FIGMA_BRIDGE_BROWSER`, `FIGMA_BRIDGE_DISABLE_TOOLS`, `FIGMA_BRIDGE_PLUGIN_SYNC=0` to stop refreshing the installed
 plugin copy at each start (`FIGMA_BRIDGE_PLUGIN_DIR` to move it), `FIGMA_TOKEN` for the optional REST tools, and
-`ROBLOX_API_KEY` + `ROBLOX_CREATOR_ID` for Roblox asset upload.
+`ROBLOX_API_KEY` + `ROBLOX_CREATOR_ID` for Roblox asset upload. `FIGMA_BRIDGE_PROFILE=1` adds each command's step timings and its
+longest freeze of Figma to tool results; `bun run bench` measures them in the open file (see [docs/performance.md](docs/performance.md)).
 
 The server listens on `127.0.0.1` only, and browsers can't send it commands. A web page can't pose as the plugin
 either: a sandboxed iframe sends the same `Origin: null` as Figma's plugin UI, so the hub also requires a pairing token

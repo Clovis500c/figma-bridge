@@ -397,15 +397,19 @@
   var CACHE_MS = 5000;
   async function localStyles() {
     if (!styleCache || Date.now() - styleCache.at > CACHE_MS) {
+      const t0 = Date.now();
       const res = await Promise.all([figma.getLocalPaintStylesAsync(), figma.getLocalTextStylesAsync(), figma.getLocalEffectStylesAsync()]);
       styleCache = { at: Date.now(), paint: res[0], text: res[1], effect: res[2] };
+      timed("loadStyles", t0);
     }
     return styleCache;
   }
   async function localVariables() {
     if (!variableCache || Date.now() - variableCache.at > CACHE_MS) {
+      const t0 = Date.now();
       const res = await Promise.all([figma.variables.getLocalVariablesAsync(), figma.variables.getLocalVariableCollectionsAsync()]);
       variableCache = { at: Date.now(), vars: res[0], collections: res[1] };
+      timed("loadVariables", t0);
     }
     return variableCache;
   }
@@ -413,19 +417,39 @@
     styleCache = null;
     variableCache = null;
   }
+  var profile = null;
+  function setProfile(p) {
+    profile = p;
+  }
+  function timed(step, t0) {
+    if (profile)
+      profile[step] = (profile[step] || 0) + Date.now() - t0;
+  }
   var BREATH_MS = 250;
   var lastBreath = Date.now();
   function markBusy() {
     lastBreath = Date.now();
   }
+  function breathDue() {
+    return Date.now() - lastBreath >= BREATH_MS;
+  }
   function breathe() {
     if (Date.now() - lastBreath < BREATH_MS)
       return Promise.resolve();
+    return yieldToFigma().then(function() {
+      lastBreath = Date.now();
+    });
+  }
+  function yieldToFigma() {
     return new Promise(function(resolve) {
-      setTimeout(function() {
-        lastBreath = Date.now();
+      const done = function() {
         resolve();
-      }, 0);
+      };
+      try {
+        figma.clientStorage.getAsync("figma-bridge-yield").then(done, done);
+      } catch (e) {
+        setTimeout(done, 0);
+      }
     });
   }
   async function findVariable(ref) {
@@ -1036,7 +1060,8 @@
     } catch (e) {}
     return max || 14;
   }
-  function describe(n, depth) {
+  async function describe(n, depth) {
+    await breathe();
     const fills = "fills" in n ? visiblePaints(n.fills) : [];
     const strokes = "strokes" in n ? visiblePaints(n.strokes) : [];
     const kids = "children" in n && n.type !== "TEXT" && depth < 12 ? n.children : [];
@@ -1083,12 +1108,12 @@
       r.wrap = true;
     if (kind !== "vector") {
       for (let i = 0;i < kids.length; i++)
-        r.children.push(describe(kids[i], depth + 1));
+        r.children.push(await describe(kids[i], depth + 1));
     }
     return r;
   }
-  function roleNames(root) {
-    const tree = describe(root, 0);
+  async function roleNames(root) {
+    const tree = await describe(root, 0);
     inferRoles(tree);
     const out = {};
     const walk = function(r) {
@@ -1100,10 +1125,11 @@
     walk(tree);
     return out;
   }
-  function applyRoleNames(root, rename) {
-    const names = roleNames(root);
+  async function applyRoleNames(root, rename) {
+    const names = await roleNames(root);
     let count = 0;
-    const walk = function(n) {
+    const walk = async function(n) {
+      await breathe();
       const role = names[n.id];
       if (role && rename(n) && n.name !== role) {
         n.name = role;
@@ -1111,9 +1137,9 @@
       }
       if ("children" in n && n.type !== "INSTANCE")
         for (let i = 0;i < n.children.length; i++)
-          walk(n.children[i]);
+          await walk(n.children[i]);
     };
-    walk(root);
+    await walk(root);
     return count;
   }
 
@@ -1253,6 +1279,7 @@
     let detached = 0;
     const pageBg = pageBackground();
     for (let i = 0;i < nodes.length; i++) {
+      await breathe();
       if (i % 500 === 0)
         checkCancelled(requestId);
       const n = nodes[i];
@@ -1529,12 +1556,12 @@
     const changes = [];
     const counts = { colors: 0, numbers: 0, textStyles: 0, names: 0 };
     const roleCache = {};
-    const roleFor = function(n) {
+    const roleFor = async function(n) {
       let top = n;
       while (top.parent && top.parent.type !== "PAGE" && top.parent.type !== "DOCUMENT" && top.parent.type !== "SECTION")
         top = top.parent;
       if (!roleCache[top.id])
-        roleCache[top.id] = roleNames(top);
+        roleCache[top.id] = await roleNames(top);
       return roleCache[top.id][n.id] || null;
     };
     const record = function(n, fix, from, to) {
@@ -1573,6 +1600,7 @@
     };
     const textStyles = fixes.indexOf("textStyles") !== -1 ? (await localStyles()).text : [];
     for (let i = 0;i < scope.nodes.length; i++) {
+      await breathe();
       if (i % 200 === 0)
         checkCancelled(requestId);
       const n = scope.nodes[i];
@@ -1643,7 +1671,7 @@
         }
       }
       if (fixes.indexOf("names") !== -1 && n.type !== "TEXT" && DEFAULT_NAME.test(n.name)) {
-        const name = roleFor(n);
+        const name = await roleFor(n);
         if (name && name !== n.name) {
           const from = n.name;
           n.name = name;
@@ -2788,7 +2816,10 @@
       total: countNodes(roots),
       lastProgress: 0
     };
+    let t0 = Date.now();
     await preloadFonts(roots, ctx);
+    timed("buildFonts", t0);
+    t0 = Date.now();
     const parent = await parentFor(p.parentId);
     const made = [];
     let cursorX = null;
@@ -2807,15 +2838,18 @@
       }
       made.push(node);
     }
+    timed("buildNodes", t0);
+    t0 = Date.now();
     for (let i = 0;i < made.length; i++) {
       try {
-        applyRoleNames(made[i], function(n) {
+        await applyRoleNames(made[i], function(n) {
           return !!ctx.unnamed[n.id];
         });
       } catch (e) {
         ctx.warnings.push("Layer names: " + (e.message || e));
       }
     }
+    timed("buildNames", t0);
     if (ctx.reactions.length)
       await applyBuildReactions(ctx.reactions, ctx.ids, ctx.warnings);
     for (let i = 0;i < ctx.animations.length; i++) {
@@ -4322,6 +4356,7 @@
         return;
       }
       count++;
+      await breathe();
       lines.push(repeat("  ", depth) + await line(node));
       const kids = "children" in node ? node.children : [];
       if (!kids.length)
@@ -4645,6 +4680,7 @@
   }
   async function walk(n, parent, ctx) {
     ctx.count++;
+    await breathe();
     const box = n.absoluteBoundingBox || { x: 0, y: 0, width: n.width || 0, height: n.height || 0 };
     const pbox = parent && parent.absoluteBoundingBox;
     const out = {
@@ -5233,7 +5269,7 @@
       if (r.type !== "PAGE" && test(r))
         candidates.push(r);
       if ("findAll" in r)
-        candidates = candidates.concat(r.findAll(test));
+        candidates = candidates.concat(byTypes(r, types, test));
     }
     const matches = [];
     let total = 0;
@@ -5248,6 +5284,14 @@
         matches.push(describeMatch(n));
     }
     return { total, matches, truncated: total > matches.length };
+  }
+  function byTypes(root, types, test) {
+    if (types.length && typeof root.findAllWithCriteria === "function") {
+      try {
+        return root.findAllWithCriteria({ types }).filter(test);
+      } catch (e) {}
+    }
+    return root.findAll(test);
   }
   async function usesStyle(n, test) {
     const fields = ["fillStyleId", "strokeStyleId", "textStyleId", "effectStyleId"];
@@ -5612,6 +5656,231 @@
   function cancelWait(id) {
     finish(id, codeError("The user cancelled the selection request", "CANCELLED"));
   }
+
+  // plugin/lib/instrument.ts
+  var PAUSE = "if (__fbDue()) await __fbYield();";
+  var REGEX_AFTER_WORD = /^(return|typeof|case|in|of|instanceof|new|delete|void|throw|else|do|yield|await)$/;
+  function tokenize(src) {
+    const out = [];
+    let i = 0;
+    const n = src.length;
+    while (i < n) {
+      const start = i;
+      const c = src.charAt(i);
+      if (/\s/.test(c)) {
+        i++;
+        continue;
+      }
+      const next = src.charAt(i + 1);
+      if (c === "/" && next === "/") {
+        while (i < n && src.charAt(i) !== `
+`)
+          i++;
+        continue;
+      }
+      if (c === "/" && next === "*") {
+        const e = src.indexOf("*/", i + 2);
+        if (e === -1)
+          return null;
+        i = e + 2;
+        continue;
+      }
+      if (c === "'" || c === '"') {
+        for (i++;i < n && src.charAt(i) !== c; i++)
+          if (src.charAt(i) === "\\")
+            i++;
+        if (i >= n)
+          return null;
+        out.push({ t: "x", v: "str", start, end: ++i });
+        continue;
+      }
+      if (c === "`") {
+        let depth = 0;
+        for (i++;i < n; i++) {
+          const ch = src.charAt(i);
+          if (ch === "\\")
+            i++;
+          else if (depth === 0 && ch === "`")
+            break;
+          else if (ch === "$" && src.charAt(i + 1) === "{") {
+            depth++;
+            i++;
+          } else if (depth > 0 && ch === "{")
+            depth++;
+          else if (depth > 0 && ch === "}")
+            depth--;
+        }
+        if (i >= n)
+          return null;
+        out.push({ t: "x", v: "tmpl", start, end: ++i });
+        continue;
+      }
+      if (/[A-Za-z_$\u0080-\uffff]/.test(c)) {
+        const s = i;
+        while (i < n && /[\w$\u0080-\uffff]/.test(src.charAt(i)))
+          i++;
+        out.push({ t: "w", v: src.slice(s, i), start, end: i });
+        continue;
+      }
+      if (/[0-9]/.test(c) || c === "." && /[0-9]/.test(next || "")) {
+        while (i < n && /[\w.]/.test(src.charAt(i)))
+          i++;
+        out.push({ t: "x", v: "num", start, end: i });
+        continue;
+      }
+      if (c === "/") {
+        const prev = out[out.length - 1];
+        const isRegex = !prev || prev.t === "p" && !/[)\]}]/.test(prev.v) || prev.t === "w" && REGEX_AFTER_WORD.test(prev.v);
+        if (isRegex) {
+          let inClass = false;
+          for (i++;i < n; i++) {
+            const ch = src.charAt(i);
+            if (ch === "\\")
+              i++;
+            else if (ch === `
+`)
+              return null;
+            else if (ch === "[")
+              inClass = true;
+            else if (ch === "]")
+              inClass = false;
+            else if (ch === "/" && !inClass)
+              break;
+          }
+          i++;
+          while (i < n && /[a-z]/i.test(src.charAt(i)))
+            i++;
+          out.push({ t: "x", v: "re", start, end: i });
+          continue;
+        }
+      }
+      if (c === "=" && next === ">") {
+        out.push({ t: "p", v: "=>", start, end: i + 2 });
+        i += 2;
+        continue;
+      }
+      out.push({ t: "p", v: c, start, end: ++i });
+    }
+    return out;
+  }
+  var CONTROL = /^(if|for|while|switch|catch|with|function)$/;
+  var COMPOUND = /^(if|for|while|do|try|switch|function|class|const|let|var|async)$/;
+  function isLoopHead(head, before) {
+    return head.v === "for" || head.v === "while" || head.v === "await" && before.v === "for";
+  }
+  function instrumentLoops(src) {
+    const toks = tokenize(src);
+    if (!toks)
+      return src;
+    const tokCount = toks.length;
+    const NONE = { t: "p", v: "", start: -1, end: -1 };
+    const at = function(k) {
+      return toks[k] || NONE;
+    };
+    const openOf = {};
+    const parens = [];
+    for (let i = 0;i < toks.length; i++) {
+      if (at(i).v === "(")
+        parens.push(i);
+      else if (at(i).v === ")" && parens.length)
+        openOf[i] = parens.pop();
+    }
+    const scopes = [];
+    const inserts = [];
+    let pendingFn = null;
+    let parenDepth = 0;
+    function asyncScope() {
+      for (let k = scopes.length - 1;k >= 0; k--)
+        if (scopes[k])
+          return scopes[k] === "async";
+      return true;
+    }
+    for (let i = 0;i < toks.length; i++) {
+      const tk = at(i);
+      if (tk.t === "w" && tk.v === "function") {
+        pendingFn = { async: at(i - 1).v === "async", depth: parenDepth };
+        continue;
+      }
+      if (tk.v === "(")
+        parenDepth++;
+      else if (tk.v === ")")
+        parenDepth--;
+      if (tk.v === "}") {
+        scopes.pop();
+        continue;
+      }
+      if (tk.v === ")" && openOf[i] !== undefined && at(i + 1).v !== "{" && asyncScope()) {
+        const o = openOf[i];
+        if (isLoopHead(at(o - 1), at(o - 2)))
+          wrapStatement(i);
+        continue;
+      }
+      if (tk.v !== "{")
+        continue;
+      const prev = at(i - 1);
+      let kind = "";
+      if (pendingFn && parenDepth === pendingFn.depth && prev.v === ")") {
+        kind = pendingFn.async ? "async" : "sync";
+        pendingFn = null;
+      } else if (prev.v === "=>") {
+        const head = at(i - 2);
+        const open = openOf[i - 2];
+        const before = head.v === ")" && open !== undefined ? at(open - 1) : head.t === "w" ? at(i - 3) : NONE;
+        kind = before.v === "async" ? "async" : "sync";
+      } else if (prev.v === ")" && openOf[i - 1] !== undefined) {
+        const o = openOf[i - 1];
+        const head = at(o - 1);
+        if (head.v === "for" || head.v === "while" || head.v === "await" && at(o - 2).v === "for") {
+          if (asyncScope())
+            inserts.push({ at: tk.end, text: " " + PAUSE });
+        } else if (!(head.t === "w" && CONTROL.test(head.v))) {
+          kind = head.v !== "]" && at(o - 2).v === "async" ? "async" : "sync";
+        }
+      } else if (prev.t === "w" && prev.v === "do") {
+        if (asyncScope())
+          inserts.push({ at: tk.end, text: " " + PAUSE });
+      } else if (prev.t === "w" && prev.v === "static") {
+        kind = "sync";
+      }
+      scopes.push(kind);
+    }
+    if (!inserts.length)
+      return src;
+    inserts.sort(function(a, b) {
+      return a.at - b.at;
+    });
+    let out = "";
+    let from = 0;
+    for (let k = 0;k < inserts.length; k++) {
+      const ins = inserts[k];
+      out += src.slice(from, ins.at) + ins.text;
+      from = ins.at;
+    }
+    return out + src.slice(from);
+    function wrapStatement(close) {
+      const first = at(close + 1);
+      if (first === NONE || first.v === ";" || first.t === "w" && COMPOUND.test(first.v))
+        return;
+      let depth = 0;
+      for (let j = close + 1;j < tokCount; j++) {
+        const v = at(j).v;
+        if (v === "(" || v === "[" || v === "{")
+          depth++;
+        else if (v === ")" || v === "]" || v === "}") {
+          if (--depth < 0)
+            return;
+        } else if (v === ";" && depth === 0) {
+          const end = at(j).end;
+          if (src.slice(at(close).end, end).indexOf(`
+`) !== -1)
+            return;
+          inserts.push({ at: first.start, text: "{ " + PAUSE + " " });
+          inserts.push({ at: end, text: " }" });
+          return;
+        }
+      }
+    }
+  }
   // package.json
   var version = "1.16.0";
 
@@ -5776,13 +6045,20 @@
     roblox_tree: true,
     ping: true
   };
+  var TOUCHES_STYLES = { run_script: true, design_tokens: true };
   async function handleRequest(msg) {
     const started = Date.now();
     markBusy();
-    const mutates = !READ_ONLY[msg.method] || !!(msg.params && (msg.params.fix === true || msg.params.fixes && msg.params.fixes.length));
+    const params = msg.params || {};
+    const prof = params._profile ? { toPlugin: params._uiAt ? started - params._uiAt : undefined } : null;
+    const stopMeter = prof ? blockMeter() : null;
+    setProfile(prof);
+    const mutates = !READ_ONLY[msg.method] || !!(params.fix === true || params.fixes && params.fixes.length);
     let reply;
+    let t0 = Date.now();
     if (mutates)
       commitUndo();
+    timed("undoBefore", t0);
     try {
       const handler = HANDLERS[msg.method];
       if (!handler)
@@ -5795,18 +6071,47 @@
       }
       if (mutates && figma.editorType === "dev")
         throw codeError("Dev Mode is read-only: switch the file to Design mode to let the agent edit it.", "WRONG_EDITOR");
-      const result = await handler(msg.params || {}, Math.min(Number(msg.timeoutMs) || 30000, 120000), String(msg.id));
+      t0 = Date.now();
+      const result = await handler(params, Math.min(Number(msg.timeoutMs) || 30000, 120000), String(msg.id));
+      timed("handler", t0);
       reply = { t: "res", id: msg.id, ok: true, result };
     } catch (e) {
       reply = Object.assign({ t: "res", id: msg.id, ok: false }, describeError(e));
     }
     if (mutates) {
+      t0 = Date.now();
       commitUndo();
-      invalidateCaches();
+      timed("undoAfter", t0);
+      if (TOUCHES_STYLES[msg.method])
+        invalidateCaches();
     }
     clearCancelled(String(msg.id));
     reply.ms = Date.now() - started;
+    if (prof && stopMeter) {
+      prof.maxBlockMs = stopMeter();
+      prof.plugin = Date.now() - started;
+      prof.postAt = Date.now();
+      reply.profile = prof;
+      setProfile(null);
+    }
     post(reply);
+  }
+  function blockMeter() {
+    let last = Date.now();
+    let max = 0;
+    let on = true;
+    (function tick() {
+      const now = Date.now();
+      if (now - last > max)
+        max = now - last;
+      last = now;
+      if (on)
+        yieldToFigma().then(tick);
+    })();
+    return function() {
+      on = false;
+      return Math.max(max, Date.now() - last);
+    };
   }
   function commitUndo() {
     try {
@@ -5853,27 +6158,41 @@
     return function(args) {
       if (!fn && !failure) {
         try {
-          fn = new AsyncFunction("figma", "utils", "lib", "console", "args", source);
+          fn = withPauses(["figma", "utils", "lib", "console", "args"], source);
         } catch (e) {
           failure = "Snippet " + name + " does not compile: " + (e.message || e);
         }
       }
       if (failure)
         return Promise.reject(new Error(failure));
-      return fn(figma, utils, lib, currentConsole, args);
+      return fn(figma, utils, lib, currentConsole, args, breathDue, currentPause);
     };
+  }
+  function withPauses(args, body) {
+    const all = args.concat(["__fbDue", "__fbYield"]);
+    const paused = instrumentLoops(body);
+    if (paused !== body) {
+      try {
+        return construct(all, paused);
+      } catch (e) {}
+    }
+    return construct(all, body);
+  }
+  function construct(args, body) {
+    return new AsyncFunction(...args, body);
   }
   function compile(code) {
     if (!/\breturn\b/.test(code)) {
       try {
         const expr = code.trim().replace(/;+\s*$/, "");
-        return { fn: new AsyncFunction(SCRIPT_ARGS[0], SCRIPT_ARGS[1], SCRIPT_ARGS[2], SCRIPT_ARGS[3], `return (
+        return { fn: withPauses(SCRIPT_ARGS, `return (
 ` + expr + `
 );`), offset: 1 };
       } catch (e) {}
     }
-    return { fn: new AsyncFunction(SCRIPT_ARGS[0], SCRIPT_ARGS[1], SCRIPT_ARGS[2], SCRIPT_ARGS[3], code), offset: 0 };
+    return { fn: withPauses(SCRIPT_ARGS, code), offset: 0 };
   }
+  var currentPause = breathe;
   function stackLine(stack) {
     const lines = String(stack || "").split(`
 `);
@@ -5908,26 +6227,41 @@
     const line = raw - lineBase - offset;
     return line >= 1 ? line : undefined;
   }
-  async function runScript(p, timeoutMs) {
+  async function runScript(p, timeoutMs, requestId) {
     const logs = [];
     const scriptConsole = makeConsole(logs);
     let compiled = { fn: null, offset: 0 };
     let timer;
+    let timedOut = false;
+    const pause = async function() {
+      if (timedOut)
+        throw codeError("Script stopped at a pause point after its timeout", "TIMEOUT");
+      checkCancelled(requestId);
+      await breathe();
+    };
     loadLibrary(p.libHash, p.lib);
     currentConsole = scriptConsole;
+    currentPause = pause;
     try {
+      let t0 = Date.now();
       compiled = compile(String(p.code || ""));
+      timed("compile", t0);
+      t0 = Date.now();
       const value = await Promise.race([
-        compiled.fn(figma, scriptConsole, utils, lib),
+        compiled.fn(figma, scriptConsole, utils, lib, breathDue, pause),
         new Promise(function(_, reject) {
           timer = setTimeout(function() {
-            reject(codeError("Script timed out after " + timeoutMs + " ms (async work may still be running in Figma)", "TIMEOUT"));
+            timedOut = true;
+            reject(codeError("Script timed out after " + timeoutMs + " ms. It stops at its next loop iteration (code outside loops may still finish); work done so far stays in the file.", "TIMEOUT"));
           }, timeoutMs);
         })
       ]);
+      timed("exec", t0);
+      t0 = Date.now();
       const out = { result: toSafe(value, 0, []) };
       if (logs.length)
         out.logs = logs;
+      timed("serialize", t0);
       return out;
     } catch (e) {
       const err = e instanceof Error ? e : new Error(String(e));
@@ -5978,7 +6312,28 @@
       const c = parseHex(hex);
       return c.a === 1 ? { r: c.r, g: c.g, b: c.b } : c;
     },
-    breathe,
+    breathe: function() {
+      return breathDue() ? currentPause() : Promise.resolve();
+    },
+    each: async function(items, fn) {
+      const list = Array.from(items || []);
+      for (let i = 0;i < list.length; i++) {
+        if (breathDue())
+          await currentPause();
+        await fn(list[i], i);
+      }
+      return list.length;
+    },
+    map: async function(items, fn) {
+      const list = Array.from(items || []);
+      const out = [];
+      for (let i = 0;i < list.length; i++) {
+        if (breathDue())
+          await currentPause();
+        out.push(await fn(list[i], i));
+      }
+      return out;
+    },
     solid: function(hex, opacity) {
       const c = parseHex(hex);
       return [{ type: "SOLID", color: { r: c.r, g: c.g, b: c.b }, opacity: opacity === undefined ? c.a : opacity }];

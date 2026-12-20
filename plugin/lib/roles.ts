@@ -1,6 +1,7 @@
 // Role names for Figma layers (Card, Header, Title, PrimaryButton…), from plugin/lib/naming.ts.
 // Syntax stays ES2017 (no ?. ?? object spread or optional catch binding): the sandbox parser is conservative.
 import { inferRoles, type RoleNode } from "./naming";
+import { breathe } from "./util";
 
 const VECTORS = ["VECTOR", "BOOLEAN_OPERATION", "STAR", "POLYGON", "LINE"];
 
@@ -32,7 +33,9 @@ function fontSizeOf(t: TextNode): number {
   return max || 14;
 }
 
-function describe(n: any, depth: number): FigmaRole {
+// Async with a pause per layer: reading a 2,000-layer tree froze Figma ~0.9 s at the end of build.
+async function describe(n: any, depth: number): Promise<FigmaRole> {
+  await breathe();
   const fills = "fills" in n ? visiblePaints(n.fills) : [];
   const strokes = "strokes" in n ? visiblePaints(n.strokes) : [];
   const kids: any[] = "children" in n && n.type !== "TEXT" && depth < 12 ? n.children : [];
@@ -73,14 +76,14 @@ function describe(n: any, depth: number): FigmaRole {
   if (n.layoutMode && n.layoutMode !== "NONE") r.layout = n.layoutMode;
   if (n.layoutWrap === "WRAP") r.wrap = true;
   if (kind !== "vector") {
-    for (let i = 0; i < kids.length; i++) r.children.push(describe(kids[i], depth + 1));
+    for (let i = 0; i < kids.length; i++) r.children.push(await describe(kids[i], depth + 1));
   }
   return r;
 }
 
 /** Role names for the layers under `root` whose names say nothing, by node id. */
-export function roleNames(root: SceneNode): { [id: string]: string } {
-  const tree = describe(root, 0);
+export async function roleNames(root: SceneNode): Promise<{ [id: string]: string }> {
+  const tree = await describe(root, 0);
   inferRoles(tree);
   const out: { [id: string]: string } = {};
   const walk = function (r: FigmaRole) {
@@ -92,18 +95,19 @@ export function roleNames(root: SceneNode): { [id: string]: string } {
 }
 
 /** Renames the layers under `root` that `rename` accepts (and Figma named) after their role. */
-export function applyRoleNames(root: SceneNode, rename: (n: SceneNode) => boolean): number {
-  const names = roleNames(root);
+export async function applyRoleNames(root: SceneNode, rename: (n: SceneNode) => boolean): Promise<number> {
+  const names = await roleNames(root);
   let count = 0;
-  const walk = function (n: any) {
+  const walk = async function (n: any) {
+    await breathe();
     const role = names[n.id];
     if (role && rename(n) && n.name !== role) {
       n.name = role;
       count++;
     }
     // Layers inside instances belong to their component.
-    if ("children" in n && n.type !== "INSTANCE") for (let i = 0; i < n.children.length; i++) walk(n.children[i]);
+    if ("children" in n && n.type !== "INSTANCE") for (let i = 0; i < n.children.length; i++) await walk(n.children[i]);
   };
-  walk(root);
+  await walk(root);
   return count;
 }

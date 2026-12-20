@@ -1,6 +1,6 @@
 // Compact, token-cheap outline of a node tree: one line per layer.
 import { sourceColorCss } from "./color";
-import { getNode, isAutoLayout, meaningfulAxes, round, styleName, toHex } from "./util";
+import { breathe, getNode, isAutoLayout, meaningfulAxes, round, styleName, toHex } from "./util";
 
 export async function describe(p: any) {
   let targets: BaseNode[];
@@ -20,6 +20,7 @@ export async function describe(p: any) {
       return;
     }
     count++;
+    await breathe();
     lines.push(repeat("  ", depth) + (await line(node)));
     const kids: readonly BaseNode[] = "children" in node ? (node as any).children : [];
     if (!kids.length) return;

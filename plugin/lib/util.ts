@@ -25,7 +25,7 @@ export function clearCancelled(id: string) {
   delete cancelled[id];
 }
 
-/** Long commands check this between steps; run_script cannot be interrupted. */
+/** Long commands, and run_script at its pause points, check this between steps. */
 export function checkCancelled(id?: string) {
   if (id && cancelled[id]) throw codeError("Cancelled from the Figma plugin", "CANCELLED");
 }
@@ -285,16 +285,20 @@ const CACHE_MS = 5000;
 
 export async function localStyles() {
   if (!styleCache || Date.now() - styleCache.at > CACHE_MS) {
+    const t0 = Date.now();
     const res = await Promise.all([figma.getLocalPaintStylesAsync(), figma.getLocalTextStylesAsync(), figma.getLocalEffectStylesAsync()]);
     styleCache = { at: Date.now(), paint: res[0], text: res[1], effect: res[2] };
+    timed("loadStyles", t0);
   }
   return styleCache;
 }
 
 export async function localVariables() {
   if (!variableCache || Date.now() - variableCache.at > CACHE_MS) {
+    const t0 = Date.now();
     const res = await Promise.all([figma.variables.getLocalVariablesAsync(), figma.variables.getLocalVariableCollectionsAsync()]);
     variableCache = { at: Date.now(), vars: res[0], collections: res[1] };
+    timed("loadVariables", t0);
   }
   return variableCache;
 }
@@ -302,6 +306,20 @@ export async function localVariables() {
 export function invalidateCaches() {
   styleCache = null;
   variableCache = null;
+}
+
+// ─── Profiling (FIGMA_BRIDGE_PROFILE=1 on the server) ───────────────────────
+
+// shortcut: one profile at a time; commands that overlap in time share it (it is a debug aid).
+let profile: { [step: string]: number } | null = null;
+
+export function setProfile(p: { [step: string]: number } | null) {
+  profile = p;
+}
+
+/** Adds the time since t0 to a step of the current profile; free when nothing is profiled. */
+export function timed(step: string, t0: number) {
+  if (profile) profile[step] = (profile[step] || 0) + Date.now() - t0;
 }
 
 // ─── Responsiveness ─────────────────────────────────────────────────────────
@@ -317,14 +335,35 @@ export function markBusy() {
   lastBreath = Date.now();
 }
 
+/** True once 250 ms of work have passed since the last yield (run_script's pause points ask this first). */
+export function breathDue(): boolean {
+  return Date.now() - lastBreath >= BREATH_MS;
+}
+
 /** Yields one macrotask to Figma after 250 ms of work, so it repaints and takes input; free in between. */
 export function breathe(): Promise<void> {
   if (Date.now() - lastBreath < BREATH_MS) return Promise.resolve();
+  return yieldToFigma().then(function () {
+    lastBreath = Date.now();
+  });
+}
+
+/**
+ * One real trip through Figma's event loop, in ~0 ms. Not setTimeout: while Figma's window is in the
+ * background, chained timers are clamped to ~1 s each after the fifth (measured: 30 setTimeout(0) took
+ * over 30 s), which made a 2,000-layer build take minutes. A clientStorage read is answered by the host
+ * as a new task, unthrottled (60 chained reads: 0 ms each). getNodeByIdAsync and microtasks do not yield.
+ */
+export function yieldToFigma(): Promise<void> {
   return new Promise(function (resolve) {
-    setTimeout(function () {
-      lastBreath = Date.now();
+    const done = function () {
       resolve();
-    }, 0);
+    };
+    try {
+      figma.clientStorage.getAsync("figma-bridge-yield").then(done, done);
+    } catch (e) {
+      setTimeout(done, 0);
+    }
   });
 }
 

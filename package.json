@@ -36,6 +36,7 @@
     "check": "tsc -p tsconfig.json && tsc -p tsconfig.test.json && tsc -p plugin/tsconfig.json && bun run scripts/check-plugin.ts",
     "test": "bun run build && bun run test/selftest.ts",
     "test:unit": "bun test",
+    "bench": "bun run build && bun run scripts/bench.ts",
     "preview": "bun run scripts/render-preview.ts"
   },
   "devDependencies": {

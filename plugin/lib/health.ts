@@ -3,7 +3,7 @@
 // rename default layer names). A fix run is one command, so one Ctrl+Z undoes it.
 import { DEFAULT_NAME, pageBackground, textContrast } from "./audit";
 import { roleNames } from "./roles";
-import { checkCancelled, codeError, deltaE, getNode, loadFont, localComponents, localStyles, localVariables, round, toHex } from "./util";
+import { breathe, checkCancelled, codeError, deltaE, getNode, loadFont, localComponents, localStyles, localVariables, round, toHex } from "./util";
 
 const MAX_NODES = 20000;
 const MAX_ISSUES = 100;
@@ -145,6 +145,7 @@ export async function designSystemHealth(p: any, requestId?: string) {
   const pageBg = pageBackground();
 
   for (let i = 0; i < nodes.length; i++) {
+    await breathe();
     if (i % 500 === 0) checkCancelled(requestId);
     const n: any = nodes[i];
     const bound = n.boundVariables || {};
@@ -407,10 +408,10 @@ export async function autoFix(p: any, requestId?: string) {
   const counts: any = { colors: 0, numbers: 0, textStyles: 0, names: 0 };
   // Role names (Card, Header, Row…) come from the whole top-level frame, computed once per frame.
   const roleCache: { [rootId: string]: { [id: string]: string } } = {};
-  const roleFor = function (n: SceneNode): string | null {
+  const roleFor = async function (n: SceneNode): Promise<string | null> {
     let top: any = n;
     while (top.parent && top.parent.type !== "PAGE" && top.parent.type !== "DOCUMENT" && top.parent.type !== "SECTION") top = top.parent;
-    if (!roleCache[top.id]) roleCache[top.id] = roleNames(top);
+    if (!roleCache[top.id]) roleCache[top.id] = await roleNames(top);
     return roleCache[top.id][n.id] || null;
   };
   const record = function (n: BaseNode, fix: string, from: string, to: string) {
@@ -456,6 +457,7 @@ export async function autoFix(p: any, requestId?: string) {
   const textStyles = fixes.indexOf("textStyles") !== -1 ? (await localStyles()).text : [];
 
   for (let i = 0; i < scope.nodes.length; i++) {
+    await breathe();
     if (i % 200 === 0) checkCancelled(requestId);
     const n: any = scope.nodes[i];
     if (n.type === "INSTANCE" || n.locked) continue;
@@ -524,7 +526,7 @@ export async function autoFix(p: any, requestId?: string) {
     }
 
     if (fixes.indexOf("names") !== -1 && n.type !== "TEXT" && DEFAULT_NAME.test(n.name)) {
-      const name = roleFor(n);
+      const name = await roleFor(n);
       if (name && name !== n.name) {
         const from = n.name;
         n.name = name;

@@ -43,7 +43,7 @@ export interface SessionInfo {
 }
 
 /** Per tool call: the file it targets ({file} argument), without changing the selected session. */
-export const callTarget = new AsyncLocalStorage<{ file?: string }>();
+export const callTarget = new AsyncLocalStorage<{ file?: string; profiles?: Record<string, unknown>[] }>();
 
 export interface Selection {
   id?: string;
@@ -416,12 +416,17 @@ export interface BridgeOptions {
   waitForPluginMs?: number;
   /** When set, the hub only accepts plugins that send this token (see pairing.ts). */
   pluginToken?: string;
+  /** FIGMA_BRIDGE_PROFILE=1: the plugin times each step of every command (see Profile in plugin/code.ts). */
+  profile?: boolean;
 }
 
 interface Pending {
   resolve: (v: any) => void;
   reject: (e: Error) => void;
   timer: ReturnType<typeof setTimeout>;
+  method: string;
+  sentAt: number;
+  call?: { profiles?: Record<string, unknown>[] };
 }
 
 export class Bridge {
@@ -613,12 +618,13 @@ export class Bridge {
   private send<T>(method: string, params: Record<string, unknown>, timeoutMs: number, sel: Selection): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const id = randomUUID();
+      if (this.opts.profile) params = { ...params, _profile: true };
       const msg: Msg = { t: "req", id, method, params, sel, timeoutMs };
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new BridgeError(`${method} got no answer after ${Math.round(timeoutMs / 1000)} s. Figma may be frozen by a long synchronous script.`, "TIMEOUT"));
       }, timeoutMs + 5_000);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { resolve, reject, timer, method, sentAt: performance.now(), call: callTarget.getStore() });
       try {
         if (this.mode === "hub" && this.hub) this.hub.handleRequest(msg, (m) => this.onResponse(m), this, this.opts.channel);
         else if (this.mode === "client" && this.ws) sendFrames(this.ws, msg);
@@ -636,8 +642,15 @@ export class Bridge {
     if (!p) return;
     this.pending.delete(msg.id);
     clearTimeout(p.timer);
+    if (msg.profile) {
+      // total: as the agent sees it; transport: everything outside the plugin thread and its UI.
+      const prof = { method: p.method, total: Math.round(performance.now() - p.sentAt), ...msg.profile };
+      prof.transport = prof.total - (Number(prof.plugin) || 0) - (Number(prof.uiIn) || 0) - (Number(prof.toUi) || 0) - (Number(prof.uiRender) || 0) - (Number(prof.base64) || 0) - (Number(prof.encode) || 0);
+      this.opts.log(`profile ${JSON.stringify(prof)}`);
+      if (p.call) (p.call.profiles ??= []).push(prof);
+    }
     if (msg.ok) return p.resolve(msg.result);
-    const { t, id, ok, error, code, ...details } = msg;
+    const { t, id, ok, error, code, profile, ...details } = msg;
     p.reject(new BridgeError(String(error ?? "Unknown error"), String(code ?? "PLUGIN_ERROR"), details));
   }
 

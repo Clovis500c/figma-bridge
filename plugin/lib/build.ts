@@ -14,6 +14,7 @@ import {
   parseFont,
   place,
   weightAxis,
+  timed,
 } from "./util";
 import { createCodeBlock, createConnector, createShape, createSlide, createSticky, createTable, requireEditor } from "./figjam";
 import { applyAnimation } from "./motion";
@@ -84,8 +85,11 @@ export async function build(p: any, _timeoutMs?: number, requestId?: string) {
     total: countNodes(roots),
     lastProgress: 0,
   };
+  let t0 = Date.now();
   await preloadFonts(roots, ctx);
+  timed("buildFonts", t0);
 
+  t0 = Date.now();
   const parent = await parentFor(p.parentId);
   const made: SceneNode[] = [];
   let cursorX: number | null = null;
@@ -103,15 +107,18 @@ export async function build(p: any, _timeoutMs?: number, requestId?: string) {
     }
     made.push(node);
   }
+  timed("buildNodes", t0);
+  t0 = Date.now();
   for (let i = 0; i < made.length; i++) {
     try {
-      applyRoleNames(made[i], function (n) {
+      await applyRoleNames(made[i], function (n) {
         return !!ctx.unnamed[n.id];
       });
     } catch (e) {
       ctx.warnings.push("Layer names: " + ((e as Error).message || e));
     }
   }
+  timed("buildNames", t0);
   if (ctx.reactions.length) await applyBuildReactions(ctx.reactions, ctx.ids, ctx.warnings);
   for (let i = 0; i < ctx.animations.length; i++) {
     const a = ctx.animations[i];

@@ -14,8 +14,11 @@ import { find } from "./lib/find";
 import { prototype } from "./lib/prototype";
 import { robloxImages, robloxTree } from "./lib/roblox";
 import { cancelWait, waitForSelection } from "./lib/selection";
+import { instrumentLoops } from "./lib/instrument";
 import {
+  breathDue,
   breathe,
+  checkCancelled,
   clearCancelled,
   codeError,
   fontNamesOf,
@@ -30,7 +33,10 @@ import {
   place,
   round,
   safeStringify,
+  setProfile,
+  timed,
   toSafe,
+  yieldToFigma,
 } from "./lib/util";
 import { version as VERSION } from "../package.json";
 
@@ -210,14 +216,24 @@ const READ_ONLY: { [method: string]: boolean } = {
   ping: true,
 };
 
+// Only these can create, rename or delete local styles and variables: other commands keep the caches.
+const TOUCHES_STYLES: { [method: string]: boolean } = { run_script: true, design_tokens: true };
+
 async function handleRequest(msg: any) {
   const started = Date.now();
   markBusy();
+  // FIGMA_BRIDGE_PROFILE=1: time each step and the longest stretch Figma could not repaint.
+  const params = msg.params || {};
+  const prof: any = params._profile ? { toPlugin: params._uiAt ? started - params._uiAt : undefined } : null;
+  const stopMeter = prof ? blockMeter() : null;
+  setProfile(prof);
   // audit is read-only unless it applies fixes.
-  const mutates = !READ_ONLY[msg.method] || !!(msg.params && (msg.params.fix === true || (msg.params.fixes && msg.params.fixes.length)));
+  const mutates = !READ_ONLY[msg.method] || !!(params.fix === true || (params.fixes && params.fixes.length));
   let reply: any;
   // Each AI command becomes a single Ctrl+Z step.
+  let t0 = Date.now();
   if (mutates) commitUndo();
+  timed("undoBefore", t0);
   try {
     const handler = HANDLERS[msg.method];
     if (!handler) throw codeError("Unknown method: " + msg.method + " (reopen the plugin after updating it)", "UNKNOWN_METHOD");
@@ -228,18 +244,47 @@ async function handleRequest(msg: any) {
       }).join(", ") + ").", "WRONG_EDITOR");
     }
     if (mutates && figma.editorType === "dev") throw codeError("Dev Mode is read-only: switch the file to Design mode to let the agent edit it.", "WRONG_EDITOR");
-    const result = await handler(msg.params || {}, Math.min(Number(msg.timeoutMs) || 30000, 120000), String(msg.id));
+    t0 = Date.now();
+    const result = await handler(params, Math.min(Number(msg.timeoutMs) || 30000, 120000), String(msg.id));
+    timed("handler", t0);
     reply = { t: "res", id: msg.id, ok: true, result: result };
   } catch (e) {
     reply = Object.assign({ t: "res", id: msg.id, ok: false }, describeError(e));
   }
   if (mutates) {
+    t0 = Date.now();
     commitUndo();
-    invalidateCaches();
+    timed("undoAfter", t0);
+    if (TOUCHES_STYLES[msg.method]) invalidateCaches();
   }
   clearCancelled(String(msg.id));
   reply.ms = Date.now() - started;
+  if (prof && stopMeter) {
+    prof.maxBlockMs = stopMeter();
+    prof.plugin = Date.now() - started;
+    // The UI measures the postMessage hop from this timestamp.
+    prof.postAt = Date.now();
+    reply.profile = prof;
+    setProfile(null);
+  }
   post(reply);
+}
+
+/** Longest gap between macrotasks until stop(): how long Figma could not repaint or take input. */
+function blockMeter(): () => number {
+  let last = Date.now();
+  let max = 0;
+  let on = true;
+  (function tick() {
+    const now = Date.now();
+    if (now - last > max) max = now - last;
+    last = now;
+    if (on) void yieldToFigma().then(tick);
+  })();
+  return function () {
+    on = false;
+    return Math.max(max, Date.now() - last);
+  };
 }
 
 function commitUndo() {
@@ -290,14 +335,30 @@ function lazySnippet(name: string, source: string) {
   return function (args?: any): Promise<any> {
     if (!fn && !failure) {
       try {
-        fn = new AsyncFunction("figma", "utils", "lib", "console", "args", source);
+        fn = withPauses(["figma", "utils", "lib", "console", "args"], source);
       } catch (e) {
         failure = "Snippet " + name + " does not compile: " + ((e as Error).message || e);
       }
     }
     if (failure) return Promise.reject(new Error(failure));
-    return fn(figma, utils, lib, currentConsole, args);
+    return fn(figma, utils, lib, currentConsole, args, breathDue, currentPause);
   };
+}
+
+/** Compiles with a pause point in every loop that may await (see instrument.ts), else as written. */
+function withPauses(args: string[], body: string): any {
+  const all = args.concat(["__fbDue", "__fbYield"]);
+  const paused = instrumentLoops(body);
+  if (paused !== body) {
+    try {
+      return construct(all, paused);
+    } catch (e) {}
+  }
+  return construct(all, body);
+}
+
+function construct(args: string[], body: string): any {
+  return new AsyncFunction(...args, body);
 }
 
 function compile(code: string): { fn: any; offset: number } {
@@ -305,11 +366,14 @@ function compile(code: string): { fn: any; offset: number } {
   if (!/\breturn\b/.test(code)) {
     try {
       const expr = code.trim().replace(/;+\s*$/, "");
-      return { fn: new AsyncFunction(SCRIPT_ARGS[0], SCRIPT_ARGS[1], SCRIPT_ARGS[2], SCRIPT_ARGS[3], "return (\n" + expr + "\n);"), offset: 1 };
+      return { fn: withPauses(SCRIPT_ARGS, "return (\n" + expr + "\n);"), offset: 1 };
     } catch (e) {}
   }
-  return { fn: new AsyncFunction(SCRIPT_ARGS[0], SCRIPT_ARGS[1], SCRIPT_ARGS[2], SCRIPT_ARGS[3], code), offset: 0 };
+  return { fn: withPauses(SCRIPT_ARGS, code), offset: 0 };
 }
+
+// The pause of the script running now (snippets it calls share it).
+let currentPause: () => Promise<void> = breathe;
 
 function stackLine(stack: string): number | null {
   const lines = String(stack || "").split("\n");
@@ -343,25 +407,40 @@ async function scriptLine(e: any, offset: number): Promise<number | undefined> {
   return line >= 1 ? line : undefined;
 }
 
-async function runScript(p: any, timeoutMs: number) {
+async function runScript(p: any, timeoutMs: number, requestId: string) {
   const logs: string[] = [];
   const scriptConsole = makeConsole(logs);
   let compiled = { fn: null as any, offset: 0 };
   let timer: any;
+  let timedOut = false;
+  // Loops yield here every 250 ms; a cancel or a timeout stops the script at its next pause point.
+  const pause = async function () {
+    if (timedOut) throw codeError("Script stopped at a pause point after its timeout", "TIMEOUT");
+    checkCancelled(requestId);
+    await breathe();
+  };
   loadLibrary(p.libHash, p.lib);
   currentConsole = scriptConsole;
+  currentPause = pause;
   try {
+    let t0 = Date.now();
     compiled = compile(String(p.code || ""));
+    timed("compile", t0);
+    t0 = Date.now();
     const value = await Promise.race([
-      compiled.fn(figma, scriptConsole, utils, lib),
+      compiled.fn(figma, scriptConsole, utils, lib, breathDue, pause),
       new Promise(function (_, reject) {
         timer = setTimeout(function () {
-          reject(codeError("Script timed out after " + timeoutMs + " ms (async work may still be running in Figma)", "TIMEOUT"));
+          timedOut = true;
+          reject(codeError("Script timed out after " + timeoutMs + " ms. It stops at its next loop iteration (code outside loops may still finish); work done so far stays in the file.", "TIMEOUT"));
         }, timeoutMs);
       }),
     ]);
+    timed("exec", t0);
+    t0 = Date.now();
     const out: any = { result: toSafe(value, 0, []) };
     if (logs.length) out.logs = logs;
+    timed("serialize", t0);
     return out;
   } catch (e) {
     const err: any = e instanceof Error ? e : new Error(String(e));
@@ -412,8 +491,29 @@ const utils = {
     const c = parseHex(hex);
     return c.a === 1 ? { r: c.r, g: c.g, b: c.b } : c;
   },
-  /** await utils.breathe() inside long loops: lets Figma repaint every 250 ms instead of freezing (free in between). */
-  breathe: breathe,
+  /** Loops in the script already pause on their own; call this inside forEach/map callbacks that are async. */
+  breathe: function () {
+    return breathDue() ? currentPause() : Promise.resolve();
+  },
+  /** await utils.each(items, fn): for…of with fn awaited, a pause every 250 ms and Cancel honored. */
+  each: async function (items: any, fn: (item: any, index: number) => any) {
+    const list = Array.from(items || []);
+    for (let i = 0; i < list.length; i++) {
+      if (breathDue()) await currentPause();
+      await fn(list[i], i);
+    }
+    return list.length;
+  },
+  /** await utils.map(items, fn): like each, returns fn's results in order. */
+  map: async function (items: any, fn: (item: any, index: number) => any) {
+    const list = Array.from(items || []);
+    const out: any[] = [];
+    for (let i = 0; i < list.length; i++) {
+      if (breathDue()) await currentPause();
+      out.push(await fn(list[i], i));
+    }
+    return out;
+  },
   solid: function (hex: string, opacity?: number): SolidPaint[] {
     const c = parseHex(hex);
     return [{ type: "SOLID", color: { r: c.r, g: c.g, b: c.b }, opacity: opacity === undefined ? c.a : opacity }];
