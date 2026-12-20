@@ -454,6 +454,18 @@ if (process.env.FIGMA_TOKEN) {
   check("comments without FIGMA_TOKEN", noToken.isError && noToken.data.code === "NO_TOKEN", "explains how to set a token (set FIGMA_TOKEN to test the REST tools)");
 }
 
+const vec = await call("build", {
+  select: false,
+  spec: { name: "selftest vectors", x: -5000, layout: "row", gap: 16, children: [
+    { name: "Wave", points: [[0, 20], [30, 0], [60, 20]], smooth: true, stroke: "#0D99FF", strokeWidth: 4, strokeProfile: "taper" },
+    { name: "Label path", type: "vector", d: "M0 40 a40 40 0 0 1 80 0", textPath: { text: "on a path", size: 10 } },
+  ] },
+});
+const vecInfo = await call("run_script", {
+  code: `const f = await figma.getNodeByIdAsync(${JSON.stringify(vec.data.rootId)}); const r = f.children.map((n) => n.type + ":" + n.strokeAlign); f.remove(); return r`,
+});
+check("build vectors", !vec.isError && vecInfo.data.result?.[0] === "VECTOR:CENTER" && /^(TEXT_PATH|VECTOR)/.test(vecInfo.data.result?.[1] ?? ""), { types: vecInfo.data.result, warnings: vec.data.warnings, error: vec.data.error });
+
 const cleanup = await call("run_script", {
   code: `for (const id of ${JSON.stringify([frameId, img.data.nodeId, svg.data.nodeId, newCardId ?? cardId, icon.data.nodeId])}) { const n = id && await figma.getNodeByIdAsync(id); if (n) n.remove(); } return "removed"`,
 });

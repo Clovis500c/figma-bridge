@@ -22,6 +22,7 @@ import { importWeb } from "./web/import";
 import { pairingEnabled, pairingToken } from "./pairing";
 import { syncPlugin } from "./setup";
 import { lintSpec } from "./spec-lint";
+import { normalizePath, pointsPath } from "./vector-path";
 import { deleteSnippet, getSnippet, listSnippets, loadLibrary, saveSnippet, SNIPPETS_DIR } from "./snippets";
 import { version as VERSION } from "../package.json";
 
@@ -168,6 +169,19 @@ async function prepareSpec(spec: unknown, defaultColor: string) {
       for (const k of Object.keys(node)) delete node[k];
       Object.assign(node, expanded);
     }
+    // Vectors: any SVG path or a list of points becomes the M/L/Q/C/Z data Figma accepts.
+    const kind = String(node.type ?? "").toLowerCase();
+    if (kind === "vector" || kind === "path" || (!node.type && (typeof node.d === "string" || Array.isArray(node.points)))) {
+      try {
+        node.d = Array.isArray(node.points) ? pointsPath(node.points, { closed: !!node.closed, smooth: !!node.smooth }) : normalizePath(String(node.d ?? ""));
+      } catch (e) {
+        throw new BridgeError(`${node.name ?? "vector"}: ${(e as Error).message}`, "BAD_ARGS");
+      }
+      node.type = "vector";
+      delete node.points;
+      delete node.closed;
+      delete node.smooth;
+    }
     if (node.icon && !node.svg) {
       const size = typeof node.size === "number" ? node.size : 24;
       jobs.push(iconSvg(String(node.icon), size, typeof node.color === "string" ? node.color : defaultColor).then((svg) => void (node.svg = svg)));
@@ -269,7 +283,7 @@ const ROBLOX_GUIDE = [
 
 /** Every node type and property: the build-spec guide. The tool description leaves out FigJam and Slides. */
 const BUILD_SPEC = `Create a whole layout in ONE call from a declarative spec. Fonts load automatically, icons are fetched, images loaded. Much faster and safer than run_script for new UI.
-Node: {type?, name?, ...props, children?: Node[]}. Name layers by role (Header, Card, CardList, Title, Description, PrimaryButton, Icon); unnamed layers get a role name (Container, Row, Card, Title, Label, Button, Icon, Divider…). type is inferred (text/spans→text, icon→icon, src→image, component→instance, variants→componentSet, else frame). Types: frame, component, componentSet, slot, text, rect, ellipse, line, icon, image, svg, instance.
+Node: {type?, name?, ...props, children?: Node[]}. Name layers by role (Header, Card, CardList, Title, Description, PrimaryButton, Icon); unnamed layers get a role name (Container, Row, Card, Title, Label, Button, Icon, Divider…). type is inferred (text/spans→text, icon→icon, src→image, component→instance, variants→componentSet, else frame). Types: frame, component, componentSet, slot, text, rect, ellipse, line, vector (paths, text on a path, brushes: guide build-spec), icon, image, svg, instance.
 FRAME: layout "row"|"column"|"grid" (auto-layout; omit for free positioning), gap (number|"auto"), padding (n | [v,h] | [t,r,b,l]), align (cross axis: start|center|end|baseline), justify (main axis: start|center|end|between|evenly|around), wrap (rows and columns), rowGap, clip. Frames have no fill unless set.
 GRID: layout:"grid", columns (count | tracks like [200,"1fr","2fr","hug"]), rows (same; default: enough rows, hugging), columnGap, rowGap (or gap). Children: span:[rows,cols] or colSpan/rowSpan, cellAlign/cellValign. Give the grid a w for "fr" columns.
 SIZE: w / h: number (fixed) | "fill" (stretch inside an auto-layout parent) | "hug". Auto-layout frames hug by default. grow:true. minW/maxW/minH/maxH (auto-layout frames and their children). absolute:true with x/y inside auto-layout; x/y for children of free frames.
@@ -278,6 +292,7 @@ RICH TEXT: spans:[{text:"Read the "},{text:"docs",weight:600,color:"#0D99FF",lin
 PAINT (fill, stroke, color): "#RRGGBB[AA]", "oklch(0.62 0.19 255)", "color(display-p3 1 0.2 0.1)", "hsl(…)" (the color space is kept), "style:<paint style>", "var:<color variable>", {gradient:["#a","#b"], angle:90, type?:"radial"}, {image:"https://…"|path, fit:"fill"|"fit"|"crop"|"tile"}, {shader:"<shader>", props:{…}}, null, or an array (last on top). stroke + strokeWidth (n | [t,r,b,l]) + strokeAlign (inside|center|outside) + strokeDash [dash,gap].
 EFFECTS: radius (n | [tl,tr,br,bl] | "var:x"), opacity, shadow (true | {x,y,blur,spread,color} | [...] | "style:Name"), blur / backgroundBlur (n | progressive {radius, start, direction:"down"|"up"|"left"|"right"}), noise (true | {size, density, color, type:"mono"|"duo"|"multi"}), texture (true | {size, radius}), glass (true | {light, refraction, depth, dispersion, frost}), shader ("<shader>" | {name, props}: get_design_system include:["shaders"]), rotation, visible.
 3D (beta): rotateX/rotateY/rotateZ (degrees), translateZ, origin ("center" | ["50%","0%"]); perspective (px) and preserve3d on the parent frame. MOTION: animation:"<style>" | {style, duration, delay} (see the motion tool).
+VECTOR (editable paths, Figma Draw): {type:"vector", d:"M0 0 C40 0 60 80 100 80" (any SVG path: relative, arcs, S/T are converted) | points:[[0,0],[50,40],[100,0]] + smooth?:true (a curve through the points) + closed?, windingRule?:"evenodd", stroke, strokeWidth, cap?:"round"; fill only when closed}. Text on a path: textPath:{text:"…", font?, size?, start?:0..1, segment?:0} (fill/color then color the text). Any vector, line or shape: strokeProfile:"taper"|"wedge"|"eye"|"quarter-taper"|"mirrored-taper"|[[position,width],…] (variable width, width as a fraction of strokeWidth), brush:"heist"|"noir"|"epic"|"bubblegum"|"shoegaze"|… | {name, direction?, gap?, wiggle?, sizeJitter?, angularJitter?, rotation?}, dynamic:{frequency?, wiggle?, smoothen?} (hand-drawn wobble). Pattern fill: fill:{pattern:"<key or node id of the tile>", tile?:"rect"|"hex"|"vertical-hex", scale?, spacing?:[x,y], align?} (Figma 2026 builds may refuse pattern fills from plugins: a warning). Open paths get a centered stroke. Older Figma: a warning, the path is still drawn.
 ICON: {icon:"lucide:house", size:20, color:"#111"} (any Iconify set). IMAGE: {src:"C:/img.png" | "https://…", w, h, fit:"fill"|"fit"|"crop"|"tile"}. SVG: {svg:"<svg…>"}.
 INSTANCE: {component:"Button" | node id | library key, props:{Variant:"Primary", Label:"Buy"}, text:{"Label layer name":"Buy"}, slots:{"Content":[…nodes]}}.
 SLOT: {type:"slot", name:"Content", layout, children (default content), min?, max?, stretch?} inside a component: a freeform area that instances fill with slots:{Content:[…]}.
@@ -292,7 +307,7 @@ gap/padding/radius accept "var:<number variable>". MODES: modes:{"Theme":"Dark"}
 Example: {"name":"Card","layout":"column","w":320,"padding":24,"gap":12,"fill":"#FFFFFF","radius":16,"shadow":true,"children":[{"text":"Pro plan","size":20,"weight":600},{"text":"Everything you need","color":"#6B7280","w":"fill"},{"layout":"row","gap":8,"align":"center","children":[{"icon":"lucide:check","size":16,"color":"#16A34A"},{"text":"Unlimited projects"}]}]}
 Returns {rootId, ids:{layerName:id}, created, warnings}. warnings lists every property that was ignored (with the closest valid name) or converted from CSS habits (borderRadius → radius, "16px" → 16): read it. The result is selected and zoomed to unless select:false.`;
 
-const BOARD_LINES = BUILD_SPEC.split("\n").filter((l) => /^(FIGJAM files|DIAGRAM \(FigJam\)|SLIDES files):/.test(l));
+const BOARD_LINES = BUILD_SPEC.split("\n").filter((l) => /^(FIGJAM files|DIAGRAM \(FigJam\)|SLIDES files|VECTOR \(editable paths, Figma Draw\)):/.test(l));
 const BUILD_DESCRIPTION = BUILD_SPEC.split("\n")
   .map((l) => (l === BOARD_LINES[0] ? 'FIGJAM and SLIDES: stickies, shapes, connectors, tables, code blocks, Mermaid diagrams and slides, see guide {topic:"figjam-slides"}.' : l))
   .filter((l) => !BOARD_LINES.includes(l))

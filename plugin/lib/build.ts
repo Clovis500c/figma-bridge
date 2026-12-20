@@ -242,6 +242,7 @@ function nodeType(s: any): string {
   if (Array.isArray(s.variants)) return "componentset";
   if (s.text !== undefined || Array.isArray(s.spans)) return "text";
   if (s.svg) return "svg";
+  if (typeof s.d === "string") return "vector";
   if (s.icon) return "icon";
   if (s.imageKey || s.src) return "image";
   if (s.component) return "instance";
@@ -301,6 +302,10 @@ async function createNode(s: any, parent: BaseNode & ChildrenMixin, ctx: Ctx, pa
       break;
     case "line":
       node = figma.createLine();
+      break;
+    case "vector":
+    case "path":
+      node = await createVector(s, path, ctx.warnings);
       break;
     case "svg":
     case "icon":
@@ -1104,7 +1109,14 @@ async function overrideTexts(inst: InstanceNode, texts: any, ctx: Ctx) {
 
 async function applyVisuals(node: any, s: any, ctx: Ctx, type: string) {
   const fill = s.fill !== undefined ? s.fill : type === "text" ? s.color : undefined;
-  if (fill !== undefined && "fills" in node && type !== "image") await setPaints(node, "fills", fill, ctx.images);
+  if (fill !== undefined && "fills" in node && type !== "image") {
+    try {
+      await setPaints(node, "fills", withPatternIds(fill, ctx), ctx.images);
+    } catch (e) {
+      if (!hasPattern(fill)) throw e;
+      ctx.warnings.push(node.name + ": this Figma does not let plugins set pattern fills yet (" + ((e as Error).message || e) + "): kept the default fill");
+    }
+  }
   if (s.stroke !== undefined && "strokes" in node) {
     await setPaints(node, "strokes", s.stroke, ctx.images);
     if (Array.isArray(s.strokeWidth) && "strokeTopWeight" in node) {
@@ -1119,9 +1131,11 @@ async function applyVisuals(node: any, s: any, ctx: Ctx, type: string) {
     }
     if (Array.isArray(s.strokeDash) && "dashPattern" in node) node.dashPattern = s.strokeDash.map(Number);
     if ("strokeAlign" in node && type !== "line" && type !== "text") {
-      node.strokeAlign = String(s.strokeAlign || "inside").toUpperCase();
+      // An open path has no inside: its stroke is centered unless the spec says otherwise.
+      node.strokeAlign = String(s.strokeAlign || (type === "vector" || type === "path" ? "center" : "inside")).toUpperCase();
     }
   }
+  if (s.strokeProfile !== undefined || s.brush !== undefined || s.dynamic !== undefined) await applyDrawStrokes(node, s, ctx.warnings);
   if (s.radius !== undefined && "cornerRadius" in node) {
     if (Array.isArray(s.radius)) {
       const r = s.radius;
@@ -1316,6 +1330,16 @@ export async function toPaint(v: any, images?: { [key: string]: Uint8Array }): P
     return paint;
   }
   if (v && v.shader !== undefined) return shaderPaint(v);
+  if (v && v.pattern !== undefined) {
+    return {
+      type: "PATTERN",
+      sourceNodeId: String(v.pattern),
+      tileType: v.tile === "hex" || v.tile === "horizontal-hex" ? "HORIZONTAL_HEXAGONAL" : v.tile === "vertical-hex" ? "VERTICAL_HEXAGONAL" : "RECTANGULAR",
+      scalingFactor: typeof v.scale === "number" ? v.scale : 1,
+      spacing: { x: Array.isArray(v.spacing) ? Number(v.spacing[0]) || 0 : Number(v.spacing) || 0, y: Array.isArray(v.spacing) ? Number(v.spacing[1]) || 0 : Number(v.spacing) || 0 },
+      horizontalAlignment: String(v.align || "start").toUpperCase(),
+    } as any;
+  }
   if (v && typeof v.type === "string") return v as Paint;
   throw codeError("Invalid paint: " + JSON.stringify(v), "BAD_ARGS");
 }
@@ -1406,4 +1430,94 @@ function applySize(node: any, s: any, parentAuto: boolean, type: string, ctx: Ct
   };
   if (hs) trySet("layoutSizingHorizontal", hs);
   if (vs) trySet("layoutSizingVertical", vs);
+}
+
+// ─── Vectors and Figma Draw ─────────────────────────────────────────────────
+
+/** {type:"vector", d} (the server turns points and any SVG path into M/L/Q/C/Z), optionally with text on it. */
+async function createVector(s: any, path: string, warnings: string[]): Promise<SceneNode> {
+  if (typeof s.d !== "string" || !s.d) throw codeError(path + ': a vector needs d (SVG path data) or points', "BAD_ARGS");
+  const v = figma.createVector();
+  v.vectorPaths = [{ windingRule: String(s.windingRule || "NONZERO").toUpperCase() === "EVENODD" ? "EVENODD" : "NONZERO", data: s.d }];
+  // A vector with neither fill nor stroke would be invisible.
+  if (s.fill === undefined) v.fills = [];
+  if (s.stroke === undefined && s.fill === undefined && !s.textPath) {
+    v.strokes = [solid("#000000")];
+    v.strokeWeight = 1;
+  }
+  if (s.cap !== undefined) v.strokeCap = String(s.cap).toUpperCase() as StrokeCap;
+  if (!s.textPath) return v;
+  const tp = typeof s.textPath === "string" ? { text: s.textPath } : s.textPath;
+  if (typeof (figma as any).createTextPath !== "function") {
+    warnings.push(path + ": text on a path needs a newer Figma; drew the path only");
+    return v;
+  }
+  const font = parseFont(tp.font || "Inter", tp.weight);
+  await loadFont(font);
+  const node: any = (figma as any).createTextPath(v, Number(tp.segment) || 0, typeof tp.start === "number" ? Math.max(0, Math.min(1, tp.start)) : 0);
+  node.fontName = font;
+  node.characters = String(tp.text || "");
+  if (typeof tp.size === "number") node.fontSize = tp.size;
+  return node;
+}
+
+const STRETCH = /^(HEIST|BLOCKBUSTER|GRINDHOUSE|BIOPIC|SPAGHETTI_WESTERN|SLASHER|HARDBOILED|VERITE|EPIC|SCREWBALL|ROM_COM|NOIR|PROPAGANDA|MELODRAMA|NEW_WAVE)$/;
+const SCATTER = /^(BUBBLEGUM|WITCH_HOUSE|SHOEGAZE|HONKY_TONK|SCREAMO|DRONE|DOO_WOP|SPOKEN_WORD|VAPORWAVE|OI)$/;
+
+/** strokeProfile (variable width), brush and dynamic strokes (Figma Draw). Older Figma: a warning. */
+async function applyDrawStrokes(node: any, s: any, warnings: string[]) {
+  if (!("complexStrokeProperties" in node)) {
+    warnings.push(node.name + ": strokeProfile, brush and dynamic need Figma Draw (Figma 2025 or later) on a vector, line or shape: ignored");
+    return;
+  }
+  try {
+    if (s.strokeProfile !== undefined) {
+      const p = s.strokeProfile;
+      node.variableWidthStrokeProperties = Array.isArray(p)
+        ? {
+            widthProfile: "CUSTOM",
+            variableWidthPoints: p.map(function (x: any) {
+              return Array.isArray(x) ? { position: Number(x[0]), width: Number(x[1]) } : { position: Number(x.position), width: Number(x.width) };
+            }),
+          }
+        : { widthProfile: String(p).toUpperCase().replace(/[\s-]/g, "_") };
+    }
+    if (s.dynamic !== undefined) {
+      const d = s.dynamic === true ? {} : s.dynamic;
+      node.complexStrokeProperties = { type: "DYNAMIC", frequency: typeof d.frequency === "number" ? d.frequency : 5, wiggle: typeof d.wiggle === "number" ? d.wiggle : 2, smoothen: typeof d.smoothen === "number" ? d.smoothen : 0.5 };
+    }
+    if (s.brush !== undefined) {
+      const b = typeof s.brush === "string" ? { name: s.brush } : s.brush;
+      const name = String(b.name || "").toUpperCase().replace(/[\s-]/g, "_");
+      const kind = STRETCH.test(name) ? "STRETCH" : SCATTER.test(name) ? "SCATTER" : "";
+      if (!kind) {
+        warnings.push(node.name + ': unknown brush "' + b.name + '"; stretch: heist, blockbuster, noir, epic…; scatter: bubblegum, shoegaze, vaporwave…');
+        return;
+      }
+      await (figma as any).loadBrushesAsync(kind);
+      node.complexStrokeProperties =
+        kind === "STRETCH"
+          ? { type: "BRUSH", brushType: "STRETCH", brushName: name, direction: b.direction === "backward" ? "BACKWARD" : "FORWARD" }
+          : { type: "BRUSH", brushType: "SCATTER", brushName: name, gap: typeof b.gap === "number" ? b.gap : 1, wiggle: b.wiggle || 0, sizeJitter: b.sizeJitter || 0, angularJitter: b.angularJitter || 0, rotation: b.rotation || 0 };
+    }
+  } catch (e) {
+    warnings.push(node.name + ": " + ((e as Error).message || e));
+  }
+}
+
+const hasPattern = function (fill: any): boolean {
+  const list = Array.isArray(fill) ? fill : [fill];
+  return list.some(function (p: any) {
+    return p && typeof p === "object" && p.pattern !== undefined;
+  });
+};
+
+/** fill:{pattern:"tile"} may name a build key: the layer made earlier in the same spec. */
+function withPatternIds(fill: any, ctx: Ctx): any {
+  if (!hasPattern(fill)) return fill;
+  const map = function (p: any) {
+    if (!p || typeof p !== "object" || p.pattern === undefined || !ctx.keys[String(p.pattern)]) return p;
+    return Object.assign({}, p, { pattern: ctx.keys[String(p.pattern)] });
+  };
+  return Array.isArray(fill) ? fill.map(map) : map(fill);
 }

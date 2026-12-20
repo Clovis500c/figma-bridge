@@ -15,6 +15,8 @@ const KNOWN = new Set([
   "minW", "maxW", "minH", "maxH", "axes", "textWrap", "noise", "texture", "glass", "shader", "rotateX", "rotateY", "rotateZ",
   "translateZ", "origin", "perspective", "preserve3d", "animation", "slots", "min", "max", "stretch", "emptyByDefault", "preferredOnly",
   "description",
+  // vectors and Figma Draw
+  "d", "points", "smooth", "closed", "windingRule", "cap", "textPath", "strokeProfile", "brush", "dynamic",
   // FigJam
   "wide", "author", "shape", "from", "to", "label", "line", "dashed", "startArrow", "endArrow", "fromMagnet", "toMagnet",
   "header", "headerFill", "code", "language",
@@ -24,7 +26,7 @@ const KNOWN = new Set([
 
 const SPAN_KEYS = new Set(["text", "font", "weight", "size", "color", "fill", "decoration", "case", "link"]);
 const SHADOW_KEYS = new Set(["x", "y", "blur", "spread", "color", "inner"]);
-const PAINT_KEYS = new Set(["gradient", "angle", "type", "image", "imageKey", "fit", "opacity", "shader", "props"]);
+const PAINT_KEYS = new Set(["gradient", "angle", "type", "image", "imageKey", "fit", "opacity", "shader", "props", "pattern", "tile", "scale", "spacing", "align"]);
 
 type Fix = (s: Record<string, any>, value: any, ctx: NodeCtx) => string | void;
 interface NodeCtx {
