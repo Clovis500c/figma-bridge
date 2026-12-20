@@ -6558,7 +6558,7 @@
     }
   }
   // package.json
-  var version = "1.16.0";
+  var version = "1.17.0";
 
   // plugin/code.ts
   var DEFAULT_SIZE = { width: 340, height: 540 };
