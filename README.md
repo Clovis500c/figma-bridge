@@ -21,7 +21,7 @@ and any other MCP client.
 ## Features
 
 - **Build whole layouts in one call** from a JSON spec: auto-layout and grid, rich text, icons, images, component sets with variants and properties, prototype links, and professional layer names (Header, Card, Title, PrimaryButton) ([naming](docs/naming.md)). The spec is checked first: CSS habits (`borderRadius`, `"16px"`, `rgb()`, `"100%"`) are converted and unknown properties come back as warnings with the right name, so nothing is silently ignored.
-- **Figma's 2026 features in the spec**: component slots (and filling them in instances), Motion animation styles with MP4/GIF/WEBM export, shaders, noise/texture/glass effects and progressive blur, OKLCH and Display P3 colors that keep their color space, variable font axes, balanced text wrap, `space-evenly`/`space-around`, min/max sizes and 3D transforms. `export_code` and token export carry them through (CSS `text-wrap`, `font-variation-settings`, 3D `transform`, `cubic-bezier()` and duration tokens).
+- **Figma's 2026 features in the spec**: component slots (and filling them in instances), Motion animation styles with MP4/GIF/WEBM export, shaders, noise/texture/glass effects and progressive blur, OKLCH and Display P3 colors that keep their color space, variable font axes, balanced text wrap, `space-evenly`/`space-around`, min/max sizes and 3D transforms. `export_code` and token export carry them through (CSS `text-wrap`, `font-variation-settings`, 3D `transform`, `cubic-bezier()` and duration tokens). They need a recent Figma desktop app: an older one leaves them out with a warning, or reports them as unsupported.
 - **Import any website or HTML** as editable auto-layout frames, one per viewport ([details](docs/import-web.md)).
 - **Round-trip the design system**: write variables with Light/Dark modes and styles from JSON, W3C tokens or Tailwind; export them to DTCG, CSS, Tailwind v3/v4, SCSS or TypeScript ([details](docs/design-system.md)).
 - **Score and fix design system health**: token coverage, contrast, text styles, detached instances, duplicates, naming, with safe automatic fixes.
@@ -40,7 +40,7 @@ and any other MCP client.
 | Setup | `npx … setup` configures every AI client found and installs the plugin | npx, a personal access token, plugin import | Plugin zip import, MCP config | OAuth (remote) or the desktop app |
 | Figma plan or seat | Any, free included | Any | Any, free included | Writing to the canvas: Full or Dev seat on a paid plan |
 | API token | Not needed (only for comments and versions) | Required | Not needed | OAuth sign-in |
-| Tools | 29 | 121 | 116 | 16 |
+| Tools | 30 | 121 | 116 | 16 |
 | Whole layout in one call | ✓ `build` spec (auto-layout, grid, variants, prototype) | Component sets from a variant matrix | — | — |
 | Pixel diff against a mockup | ✓ `compare`, with heatmap | — | Diff against a saved baseline | — |
 | Checkpoints to roll back | ✓ | — | — | — |
@@ -140,6 +140,8 @@ Keep the plugin open (the **—** button collapses it to a thin bar) and ask you
 
 > Audit our design system, fix what can be fixed safely, and tell me the score before and after.
 
+> Give the hero card a glass effect and a subtle entrance animation, then export the animation as an MP4.
+
 Clients that support MCP prompts also offer ready-made workflows: **new-screen**, **apply-design-system**,
 **reproduce-screenshot**, **import-website**, **figma-to-code**, **audit-and-fix** and **figma-to-roblox**. Ready-made specs and tokens are
 in [examples/](examples).
@@ -160,8 +162,8 @@ To reopen the plugin later, use **Ctrl+Alt+P** or the **Figma Bridge** button in
 | `run_script` | Run any Figma Plugin API code |
 | `describe` | Compact outline of existing layers |
 | `find` | Search layers on every page by name, text, type, style or component |
-| `get_design_system` | Local styles, variables and components |
-| `design_tokens` | Write variables (with modes) and styles from JSON, W3C tokens or Tailwind; export them to DTCG, CSS, Tailwind, SCSS or TS |
+| `get_design_system` | Local styles, variables and components; shaders and Motion animation styles on request |
+| `design_tokens` | Write variables (with modes) and styles from JSON, W3C tokens or Tailwind, durations and easings included; export them to DTCG, CSS, Tailwind, SCSS or TS |
 | `audit` | Lint layers, score the design system's health, and apply safe fixes |
 | `screenshot` | Export a layer to an image (optionally shown to the agent) |
 | `compare` | Pixel-diff a layer against a reference image, with a heatmap |
@@ -174,7 +176,7 @@ To reopen the plugin later, use **Ctrl+Alt+P** or the **Figma Bridge** button in
 | `place_image` · `import_svg` | Images from disk or URL, SVG as vectors |
 | `checkpoint` | Save layers and restore them later |
 | `snippets` | Reusable script functions (`lib.name()` in scripts) |
-| `get_context` · `get_css` · `list_fonts` | File info, generated CSS, installed fonts |
+| `get_context` · `get_css` · `list_fonts` | File info, generated CSS, installed fonts with their variable axes |
 | `comments` · `versions` | Optional, with a Figma token: read, post and answer comments; version history and diffs ([setup](docs/rest.md)) |
 | `list_sessions` · `select_session` | Choose a file when several are open (or pass `file` to any tool) |
 | `guide` | Reference docs the agent reads on demand: workflow, full build spec, run_script, FigJam and Slides, naming, Roblox |
@@ -202,17 +204,20 @@ Logs, screenshots, comparison heatmaps and exported code are written to `%TEMP%\
 bun install       # also builds the plugin and dist/server.js
 bun run build     # plugin/code.ts → plugin/code.js, src/cli.ts → dist/server.js (Node)
 bun run check     # type-check server and plugin, reject syntax Figma cannot run
-bun test          # unit tests (bridge, setup, schemas, tokens, code generation, web import, Roblox)
+bun test          # unit tests (bridge, setup, schemas, spec checks, tokens, code generation, web import, Roblox,
+                  # and the plugin against a mocked Figma: FigJam, health, 2026 features)
 bun run test      # end-to-end test against an open Figma file
 ```
 
 To release, change `version` in `package.json` and `server.json` in your PR and merge it: the **Release** workflow
 starts on its own, publishes to npm and creates the GitHub release, and every AI client runs the new version at its
-next start (npx `@latest`). **Actions → Release → Run workflow** on `main` still works by hand. Directory listings (MCP Registry, Glama, Smithery, LobeHub) are
+next start (npx `@latest`). A PR that leaves the version alone (code, docs, this README) releases nothing.
+**Actions → Release → Run workflow** on `main` still works by hand. Directory listings (MCP Registry, Glama, Smithery, LobeHub) are
 described in [docs/publishing.md](docs/publishing.md).
 
 Options: `FIGMA_BRIDGE_PORT` (default `3055`), `FIGMA_BRIDGE_CHANNEL`, `FIGMA_BRIDGE_OUT`, `FIGMA_BRIDGE_SNIPPETS`,
-`FIGMA_BRIDGE_BROWSER`, `FIGMA_BRIDGE_DISABLE_TOOLS`, `FIGMA_TOKEN` for the optional REST tools, and
+`FIGMA_BRIDGE_BROWSER`, `FIGMA_BRIDGE_DISABLE_TOOLS`, `FIGMA_BRIDGE_PLUGIN_SYNC=0` to stop refreshing the installed
+plugin copy at each start (`FIGMA_BRIDGE_PLUGIN_DIR` to move it), `FIGMA_TOKEN` for the optional REST tools, and
 `ROBLOX_API_KEY` + `ROBLOX_CREATOR_ID` for Roblox asset upload.
 
 The server listens on `127.0.0.1` only, and browsers can't send it commands. A web page can't pose as the plugin
