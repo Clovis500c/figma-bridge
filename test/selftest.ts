@@ -20,9 +20,9 @@ const transport = new StdioClientTransport({
 
 let failures = 0;
 
-async function call(name: string, args: Record<string, unknown> = {}) {
+async function call(name: string, args: Record<string, unknown> = {}, timeout?: number) {
   const t0 = performance.now();
-  const res = (await client.callTool({ name, arguments: args })) as { content: { type: string; text?: string }[]; isError?: boolean };
+  const res = (await client.callTool({ name, arguments: args }, undefined, timeout ? { timeout } : undefined)) as { content: { type: string; text?: string }[]; isError?: boolean };
   const text = res.content.find((c) => c.type === "text")?.text ?? "null";
   let data: any;
   try {
@@ -340,7 +340,8 @@ const fixedInfo = await call("run_script", {
   code: `const n = await figma.getNodeByIdAsync(${JSON.stringify(raw.data.rootId)}); return { fill: !!n.fills[0].boundVariables?.color, pad: !!n.boundVariables?.paddingTop }`,
 });
 check("audit fix", !fixed.isError && fixedInfo.data.result?.fill && fixedInfo.data.result.pad, { fixed: fixed.data.fixed, result: fixedInfo.data.result, error: fixed.data.error });
-const health = await call("audit", { scope: "design-system" });
+// Scores the whole file: about 50 s on a 68,000-layer file, so wait as long as the server does (120 s).
+const health = await call("audit", { scope: "design-system" }, 120_000);
 check("audit design-system", !health.isError && typeof health.data.score === "number" && !!health.data.categories?.tokens, { score: health.data.score, issues: health.data.totalIssues, error: health.data.error });
 await call("run_script", { code: `(await figma.getNodeByIdAsync(${JSON.stringify(raw.data.rootId ?? "")}))?.remove()` });
 const tokenCleanup = await call("run_script", {
