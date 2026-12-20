@@ -306,6 +306,8 @@ export async function localVariables() {
 export function invalidateCaches() {
   styleCache = null;
   variableCache = null;
+  // A script may have made or removed components: the next lookup must see them, not a list up to 15 s old.
+  componentCache = null;
 }
 
 // ─── Profiling (FIGMA_BRIDGE_PROFILE=1 on the server) ───────────────────────

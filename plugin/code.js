@@ -416,6 +416,7 @@
   function invalidateCaches() {
     styleCache = null;
     variableCache = null;
+    componentCache = null;
   }
   var profile = null;
   function setProfile(p) {
