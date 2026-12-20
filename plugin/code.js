@@ -4333,6 +4333,232 @@
     return { deleted: p.id };
   }
 
+  // plugin/lib/components.ts
+  var MAX_COMPONENTS = 300;
+  var MAX_WALK = 200;
+  async function scope(p) {
+    if (!p.nodeId)
+      return localComponents();
+    const n = await getNode(p.nodeId);
+    if (n.type === "PAGE")
+      await n.loadAsync();
+    if (n.type === "INSTANCE") {
+      const main = await n.getMainComponentAsync();
+      if (!main)
+        return [];
+      return [main.parent && main.parent.type === "COMPONENT_SET" ? main.parent : main];
+    }
+    if (n.type === "COMPONENT" && n.parent && n.parent.type === "COMPONENT_SET")
+      return [n.parent];
+    if (n.type === "COMPONENT" || n.type === "COMPONENT_SET")
+      return [n];
+    if (!("findAllWithCriteria" in n))
+      return [];
+    return n.findAllWithCriteria({ types: ["COMPONENT_SET", "COMPONENT"] }).filter(function(c) {
+      return !(c.type === "COMPONENT" && c.parent && c.parent.type === "COMPONENT_SET");
+    });
+  }
+  function propsOf(c) {
+    const out = [];
+    let defs;
+    try {
+      defs = c.componentPropertyDefinitions;
+    } catch (e) {
+      return out;
+    }
+    const keys = Object.keys(defs);
+    for (let i = 0;i < keys.length; i++) {
+      const d = defs[keys[i]];
+      const prop = { name: keys[i].split("#")[0], key: keys[i], type: String(d.type) };
+      if (d.variantOptions)
+        prop.options = d.variantOptions;
+      if (d.defaultValue !== undefined)
+        prop.default = d.defaultValue;
+      out.push(prop);
+    }
+    return out;
+  }
+  var variableNames = {};
+  async function variableName(id) {
+    if (variableNames[id] === undefined) {
+      let v = null;
+      try {
+        v = await figma.variables.getVariableByIdAsync(id);
+      } catch (e) {}
+      variableNames[id] = v ? v.name : "";
+    }
+    return variableNames[id];
+  }
+  function solidHex(paints) {
+    if (!paints || paints === figma.mixed)
+      return null;
+    for (let i = paints.length - 1;i >= 0; i--) {
+      const pt = paints[i];
+      if (pt.type === "SOLID" && pt.visible !== false)
+        return toHex(pt.color, pt.opacity);
+    }
+    return null;
+  }
+  async function tokensOf(n, path, out) {
+    const bound = n.boundVariables || {};
+    const fields = Object.keys(bound);
+    for (let i = 0;i < fields.length; i++) {
+      const f = fields[i];
+      const refs = Array.isArray(bound[f]) ? bound[f] : [bound[f]];
+      for (let k = 0;k < refs.length; k++) {
+        if (!refs[k] || !refs[k].id)
+          continue;
+        const name = await variableName(refs[k].id);
+        if (name)
+          out.push({ layer: path, property: f, variable: name });
+      }
+    }
+    const paintFields = ["fills", "strokes"];
+    for (let i = 0;i < paintFields.length; i++) {
+      const paints = n[paintFields[i]];
+      if (!paints || paints === figma.mixed)
+        continue;
+      for (let k = 0;k < paints.length; k++) {
+        const b = paints[k].boundVariables;
+        if (b && b.color && b.color.id) {
+          const name = await variableName(b.color.id);
+          if (name)
+            out.push({ layer: path, property: paintFields[i], variable: name });
+        }
+      }
+    }
+    const styles = [
+      ["fillStyleId", "fills"],
+      ["strokeStyleId", "strokes"],
+      ["textStyleId", "text"],
+      ["effectStyleId", "effects"]
+    ];
+    for (let i = 0;i < styles.length; i++) {
+      const name = await styleName(n[styles[i][0]]);
+      if (name)
+        out.push({ layer: path, property: styles[i][1], style: name });
+    }
+  }
+  function radiusOf(n) {
+    if (typeof n.cornerRadius === "number")
+      return n.cornerRadius || undefined;
+    if ("topLeftRadius" in n)
+      return [n.topLeftRadius, n.topRightRadius, n.bottomRightRadius, n.bottomLeftRadius];
+    return;
+  }
+  async function specOf(c) {
+    const spec = { width: round(c.width), height: round(c.height) };
+    if (c.layoutMode && c.layoutMode !== "NONE") {
+      spec.layout = c.layoutMode === "HORIZONTAL" ? "row" : c.layoutMode === "VERTICAL" ? "column" : String(c.layoutMode).toLowerCase();
+      spec.padding = [c.paddingTop, c.paddingRight, c.paddingBottom, c.paddingLeft];
+      spec.gap = c.itemSpacing;
+    }
+    const r = radiusOf(c);
+    if (r !== undefined)
+      spec.radius = r;
+    const fill = solidHex(c.fills);
+    if (fill)
+      spec.fill = fill;
+    const stroke = solidHex(c.strokes);
+    if (stroke) {
+      spec.stroke = stroke;
+      spec.strokeWeight = c.strokeWeight === figma.mixed ? "mixed" : c.strokeWeight;
+    }
+    const tokens = [];
+    const texts = [];
+    let lowest = null;
+    let walked = 0;
+    const walk = async function(n, path, bg) {
+      if (walked++ >= MAX_WALK || n.visible === false)
+        return;
+      await breathe();
+      await tokensOf(n, path, tokens);
+      const own = n.type !== "TEXT" ? solidHex(n.fills) : null;
+      const background = own && !/^#[0-9A-F]{6}[0-7]/.test(own) ? own.slice(0, 7) : bg;
+      if (n.type === "TEXT") {
+        const color = solidHex(n.fills);
+        const t = { layer: path, text: n.characters.slice(0, 60) };
+        if (n.fontName !== figma.mixed) {
+          t.font = n.fontName.family;
+          t.style = n.fontName.style;
+        }
+        if (n.fontSize !== figma.mixed)
+          t.size = n.fontSize;
+        if (n.lineHeight !== figma.mixed && n.lineHeight.unit !== "AUTO")
+          t.lineHeight = n.lineHeight.unit === "PIXELS" ? round(n.lineHeight.value) : round(n.lineHeight.value) + "%";
+        if (color) {
+          t.color = color;
+          const ratio = round(contrastRatio(hexRgb(color), hexRgb(background)));
+          t.contrast = ratio;
+          if (lowest === null || ratio < lowest)
+            lowest = ratio;
+        }
+        const ts = await styleName(n.textStyleId);
+        if (ts)
+          t.textStyle = ts;
+        texts.push(t);
+        return;
+      }
+      if (n.type === "INSTANCE" || !("children" in n))
+        return;
+      for (let i = 0;i < n.children.length; i++)
+        await walk(n.children[i], path + "/" + n.children[i].name, background);
+    };
+    await walk(c, c.name, fill ? fill.slice(0, 7) : "#FFFFFF");
+    if (tokens.length)
+      spec.tokens = tokens.slice(0, 60);
+    if (texts.length)
+      spec.text = texts.slice(0, 20);
+    spec.a11y = { minTarget: round(Math.min(c.width, c.height)) };
+    if (lowest !== null)
+      spec.a11y.lowestContrast = lowest;
+    return spec;
+  }
+  function hexRgb(h) {
+    const n = function(i) {
+      return parseInt(h.slice(1 + i, 3 + i), 16) / 255;
+    };
+    return { r: n(0), g: n(2), b: n(4) };
+  }
+  async function componentSpecs(p) {
+    const list = (await scope(p)).slice(0, MAX_COMPONENTS);
+    const out = [];
+    for (let i = 0;i < list.length; i++) {
+      await breathe();
+      const c = list[i];
+      const page = pageOf(c);
+      const item = { id: c.id, key: c.key, name: c.name, type: c.type, page: page ? page.name : null, props: propsOf(c) };
+      if (c.description)
+        item.description = c.description.slice(0, 500);
+      const links = c.documentationLinks || [];
+      if (links.length)
+        item.links = links.map(function(l) {
+          return l.uri;
+        });
+      const main = c.type === "COMPONENT_SET" ? c.defaultVariant || c.children[0] : c;
+      if (c.type === "COMPONENT_SET") {
+        item.variants = c.children.map(function(v) {
+          return { id: v.id, name: v.name, values: v.variantProperties || {} };
+        });
+        if (main)
+          item.defaultVariant = main.name;
+      }
+      if (p.detail && main)
+        item.spec = await specOf(main);
+      if (p.variants && c.type === "COMPONENT_SET") {
+        for (let k = 0;k < item.variants.length && k < 40; k++) {
+          const v = c.children[k];
+          const spec = await specOf(v);
+          if (spec.text)
+            spec.text = spec.text.slice(0, 1);
+          item.variants[k].spec = spec;
+        }
+      }
+      out.push(item);
+    }
+    return { components: out, truncated: list.length >= MAX_COMPONENTS };
+  }
+
   // plugin/lib/describe.ts
   async function describe2(p) {
     let targets;
@@ -4852,7 +5078,7 @@
         continue;
       props[keys[i].split("#")[0]] = d.value;
     }
-    const info = { name: set || main.name, props };
+    const info = { name: set || main.name, id: set ? main.parent.id : main.id, props };
     if (set)
       info.variant = main.name;
     const text = n.findOne(function(t) {
@@ -6014,6 +6240,7 @@
     annotate,
     motion,
     export_tree: exportTree,
+    component_specs: componentSpecs,
     node_info: nodeInfo,
     roblox_tree: robloxTree,
     roblox_images: robloxImages,
@@ -6041,6 +6268,7 @@
     list_fonts: true,
     wait_for_selection: true,
     export_tree: true,
+    component_specs: true,
     node_info: true,
     roblox_tree: true,
     ping: true

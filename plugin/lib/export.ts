@@ -264,7 +264,7 @@ async function instanceInfo(n: InstanceNode): Promise<any> {
     if (d.type === "INSTANCE_SWAP" || (d.type as string) === "SLOT") continue;
     props[keys[i].split("#")[0]] = d.value as string | boolean;
   }
-  const info: any = { name: set || main.name, props: props };
+  const info: any = { name: set || main.name, id: set ? (main.parent as BaseNode).id : main.id, props: props };
   if (set) info.variant = main.name;
   const text = n.findOne(function (t) {
     return t.type === "TEXT" && t.visible;

@@ -75,7 +75,7 @@ export interface IrNode {
   asset?: { file: string; kind: "svg" | "image"; fit?: string };
   bgImage?: { file: string; fit: string };
   /** Instances: the main component (or its set) and its property values. */
-  component?: { name: string; set?: string; props: Record<string, string | boolean>; text?: string };
+  component?: { name: string; id?: string; set?: string; props: Record<string, string | boolean>; text?: string };
   children?: IrNode[];
 }
 

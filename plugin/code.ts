@@ -5,6 +5,7 @@ import { motion } from "./lib/motion";
 import { audit } from "./lib/audit";
 import { build } from "./lib/build";
 import { checkpoint } from "./lib/checkpoint";
+import { componentSpecs } from "./lib/components";
 import { describe } from "./lib/describe";
 import { exportTree } from "./lib/export";
 import { getDesignSystem } from "./lib/design-system";
@@ -180,6 +181,7 @@ const HANDLERS: { [method: string]: Handler } = {
   annotate: annotate,
   motion: motion,
   export_tree: exportTree,
+  component_specs: componentSpecs,
   node_info: nodeInfo,
   roblox_tree: robloxTree,
   roblox_images: robloxImages,
@@ -211,6 +213,7 @@ const READ_ONLY: { [method: string]: boolean } = {
   list_fonts: true,
   wait_for_selection: true,
   export_tree: true,
+  component_specs: true,
   node_info: true,
   roblox_tree: true,
   ping: true,

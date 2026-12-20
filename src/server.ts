@@ -14,7 +14,8 @@ import { diagramSpec } from "./diagram";
 import { buildSpecMarkdown, registerGuides, type ToolDoc, workflowMarkdown } from "./guides";
 import { exportRoblox } from "./roblox/export";
 import { diffTrees, fileKeyFrom, FigmaRest, threadComments, TOKEN_HELP } from "./rest";
-import { planProjectExport, writePlan } from "./project/plan";
+import type { FigmaComponent } from "./project/connect";
+import { planConnectExport, planProjectExport, writeMapAdditions, writePlan } from "./project/plan";
 import { normalizeTokens } from "./tokens";
 import { type ExportData, exportTokenFiles, type Format, FORMATS } from "./tokens-export";
 import { importWeb } from "./web/import";
@@ -210,7 +211,7 @@ const INSTRUCTIONS = [
   "Read build's warnings: they name every property it ignored or converted, with the right name.",
   "Name every layer by its role (Header, CardList, Title, PrimaryButton; components as Category/Variant), never Frame 12: names become class names in code.",
   "Target unclear → wait_for_selection. No file connected → ask the user to run Plugins → Development → Figma Bridge in Figma; versionMismatch in list_sessions → ask them to reopen it.",
-  "Full reference: the guide tool, topics workflow, build-spec, run-script, figjam-slides, naming, roblox.",
+  "Full reference: the guide tool, topics workflow, build-spec, run-script, code, figjam-slides, naming, roblox.",
 ];
 
 /** The long form of the workflow, for the guide tool and the workflow resource. */
@@ -247,6 +248,16 @@ const NAMING_GUIDE = [
   "Give every layer you create a professional name for its role, as a design system or a developer would: Screen, Header, Navbar, Sidebar, Section, Container, Card, CardList, Row, Grid, Title, Subtitle, Description, Label, Price, PrimaryButton, Icon, Avatar, Badge, Input, Divider, Background.",
   "Components: Category/Variant (Button/Primary, Icon/Search). Never leave Frame 12, Rectangle 3 or a text named after its content.",
   "Names become class and component names in export_code and instance names in export_roblox. build names unnamed layers by role, and audit {fix:true} renames default names.",
+];
+
+const CODE_GUIDE = [
+  "export_code {projectPath, nodeId} writes nothing: read the plan (stack, components used, unmatched instances, token sources), then call again with write:true.",
+  "Instances become the project's components when names match (Button, AppButton, UserAvatar for Avatar), through figma-bridge.map.json, or through the project's Code Connect files (*.figma.tsx): a link by node id survives renames.",
+  "export_code {projectPath, connect:true} links the file's components (nodeId: a page, section or set limits it) to code. React projects get Name.figma.tsx Code Connect files; Vue and Svelte get figma-bridge.map.json entries. write:true adds them; existing files are kept unless overwrite:true; map entries already there are never changed.",
+  "connect statuses: connected (a Code Connect file or map entry already links it), new (matched by name, file planned), unmapped (no code component: map it or rename it), ignored (map entry with ignore:true). coverage.percent counts connected + new; codeOnly lists project components no Figma component maps to.",
+  "drift: Figma properties or variant options with no code prop or value, code values no Figma variant shows, required code props with no Figma property, and Code Connect files that read properties or options Figma no longer has (or miss new ones). Fix it in Figma or code, or add figma-bridge.map.json props/values.",
+  "parity, per resting variant (hover and pressed are skipped): height, padding (only the sides code sets), gap, radius, font size and weight, read from cva/Tailwind classes, a Vue/Svelte <style>, styled-components or Name.module.css. Notes flag Figma variables with no project token of the same name, raw colors that are no token, targets under 24px, text contrast under 4.5:1 and clickable <div>s.",
+  "After connect write:true, publish to Dev Mode from the project: npx figma connect publish (needs @figma/code-connect and a Figma access token). Without the file key (plugins installed from the Community don't get it) URLs say FILE_KEY: replace it with the key from the file's link.",
 ];
 
 const ROBLOX_GUIDE = [
@@ -296,6 +307,7 @@ const GUIDES: Record<string, () => string> = {
   "run-script": () => bullets("run_script", RUN_SCRIPT_GUIDE),
   "figjam-slides": () => buildSpecMarkdown(["Nodes for FigJam boards and Slides decks, used in build like any other node.", ...BOARD_LINES].join("\n")),
   naming: () => bullets("Layer names", NAMING_GUIDE),
+  code: () => bullets("Design to code (export_code)", CODE_GUIDE),
   roblox: () => bullets("Figma to Roblox", ROBLOX_GUIDE),
 };
 
@@ -833,6 +845,10 @@ server.registerTool(
       "tokens (bg-primary, var(--color-primary)) and the root stretches up to its design width. Explicit mappings go in figma-bridge.map.json at the project root: " +
       '{"components":{"Figma name":{"import":"@/components/x","name":"X","default":false,"props":{"Figma prop":"codeProp" | {"prop":"codeProp","values":{"Figma value":"code value"}}}}}}. ' +
       "Returns the file plan (paths and code) and the assets; nothing is written to the project unless write:true (existing files are kept unless overwrite:true).\n" +
+      "CONNECT (projectPath + connect:true): links the file's components (or those inside nodeId) to the project's components. Generates Code Connect files (React: Name.figma.tsx with " +
+      "figma.enum/boolean/string props) or figma-bridge.map.json entries, reads the Code Connect files already in the project (export_code uses them too), and reports coverage, " +
+      "drift (Figma properties or options with no code prop or value, required code props with no Figma property, Code Connect files out of date) and design-code parity " +
+      "(height, padding, gap, radius, font size and weight per variant against cva/Tailwind classes or CSS; variables without a project token; raw colors; target size and contrast).\n" +
       "WITHOUT projectPath: framework and styling as given (default html + css), files written to a temp folder. Name layers well: names become class and component names.",
     inputSchema: {
       nodeId: z.string().optional(),
@@ -843,10 +859,39 @@ server.registerTool(
       outDir: z.string().optional().describe("projectPath only: folder for the component, relative to the project (default: its components folder)"),
       write: z.boolean().optional().describe("projectPath only: write the files into the project"),
       overwrite: z.boolean().optional().describe("With write: replace existing files that differ"),
+      connect: z.boolean().optional().describe("projectPath only: link components to code (Code Connect), with coverage, drift and parity. nodeId limits it to the components inside"),
     },
   },
-  ({ nodeId, projectPath, framework, styling, name, outDir, write, overwrite }) =>
-    track("export_code", `${nodeId ?? "(selection)"} ${projectPath ?? `${framework ?? "html"}/${styling ?? "css"}`}`, async () => {
+  ({ nodeId, projectPath, framework, styling, name, outDir, write, overwrite, connect }) =>
+    track("export_code", `${nodeId ?? "(selection)"} ${projectPath ?? `${framework ?? "html"}/${styling ?? "css"}`}${connect ? " connect" : ""}`, async () => {
+      if (connect) {
+        if (!projectPath) throw new BridgeError("connect needs projectPath: the root of the app whose components the design maps to.", "BAD_ARGS");
+        const specs = await bridge.request<{ components: FigmaComponent[]; truncated: boolean }>("component_specs", { nodeId, detail: true, variants: true }, 180_000);
+        const session = await bridge.current().catch(() => null);
+        const plan = planConnectExport(projectPath, specs.components, { fileKey: session?.fileKey, outDir, framework: framework === "html" ? undefined : framework });
+        const written = write ? writePlan(projectPath, plan.files, !!overwrite) : null;
+        const mapWritten = write ? writeMapAdditions(projectPath, plan.mapAdditions) : null;
+        const meta = {
+          stack: { framework: plan.stack.framework, styling: plan.stack.styling, ui: plan.stack.ui },
+          coverage: plan.coverage,
+          components: plan.entries.map((e) => ({
+            ...e,
+            ...(e.parity && !e.parity.issues.length && !e.parity.notes.length ? { parity: { checked: e.parity.checked, ok: true } } : {}),
+          })),
+          files: plan.files.map((f) => ({ path: f.path, ...(written ? { status: written.find((w) => w.path === f.path)?.status } : {}) })),
+          ...(Object.keys(plan.mapAdditions).length ? { mapAdditions: plan.mapAdditions } : {}),
+          ...(mapWritten ? { mapFile: mapWritten } : plan.mapFile ? { mapFile: plan.mapFile } : {}),
+          written: !!write,
+          ...(specs.truncated ? { truncated: "Only the first 300 components: pass nodeId (a page or section) for the rest." } : {}),
+          ...(plan.warnings.length ? { warnings: plan.warnings } : {}),
+          next: write
+            ? "Publish the Code Connect files to Dev Mode with: npx figma connect publish (needs @figma/code-connect and a FIGMA_ACCESS_TOKEN). Fix the drift and parity issues in design or code, then run connect again."
+            : "Review the plan, then call again with write:true to add the files to the project. Unmapped components: add them to figma-bridge.map.json or rename them to match.",
+        };
+        let text = plan.files.map((f) => `=== ${f.path} ===\n${f.content}`).join("\n");
+        if (text.length > MAX_OUTPUT_CHARS) text = text.slice(0, MAX_OUTPUT_CHARS) + "\n… truncated";
+        return { content: [{ type: "text", text: json(meta) }, ...(text ? [{ type: "text" as const, text }] : [])] };
+      }
       const r = await bridge.request<{ tree: IrNode; assets: Record<string, { b64?: string; svg?: string }>; nodes: number; truncated: boolean; warnings: string[] }>(
         "export_tree",
         { nodeId },

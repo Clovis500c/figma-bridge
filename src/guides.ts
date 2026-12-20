@@ -85,7 +85,8 @@ Turn ${opt(a.target, "the selected frame")} into code for the project at ${opt(a
 1. export_code {projectPath, nodeId} without writing. Read the plan: the detected stack, the components used and the unmatched instances, the token sources.
 2. If important instances are unmatched, add figma-bridge.map.json entries for them (Figma component → code component and props) and export again.
 3. Review the code like a teammate would: semantics, accessibility (labels, alt text, buttons vs links), responsive behaviour. Fix names in Figma if class or component names are poor.
-4. When it looks right, export_code with write:true, then run the project's type-check or linter and fix what they report.`,
+4. When it looks right, export_code with write:true, then run the project's type-check or linter and fix what they report.
+5. To keep design and code linked, export_code {projectPath, connect:true}: it plans Code Connect files and reports coverage, drift and parity (guide topic code).`,
   },
   {
     name: "figma-to-roblox",
@@ -143,7 +144,7 @@ export function registerGuides(server: McpServer, docs: { guides: Record<string,
       title: "Figma Bridge reference",
       description:
         "Reference docs, read on demand (no Figma connection needed). workflow: the full workflow and every tool; build-spec: every build node and " +
-        "property; run-script: helpers and rules for run_script; figjam-slides: FigJam and Slides nodes for build; naming: layer names; roblox: Figma to Roblox.",
+        "property; run-script: helpers and rules for run_script; code: export_code in a project, Code Connect, drift and parity; figjam-slides: FigJam and Slides nodes for build; naming: layer names; roblox: Figma to Roblox.",
       inputSchema: { topic: z.enum(topics).describe("Which reference to read") },
     },
     async ({ topic }: { topic: string }) => ({ content: [{ type: "text" as const, text: docs.guides[topic]!() }] }),

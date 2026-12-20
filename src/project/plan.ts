@@ -4,8 +4,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { generateCode, type IrNode } from "../codegen";
 import { indexComponents } from "./components";
+import { connectionsAsMap, type FigmaComponent, planConnect, readConnections } from "./connect";
 import { detectStack, type Framework, type Stack, type Styling } from "./detect";
-import { ComponentMatcher, loadMapFile } from "./mapping";
+import { ComponentMatcher, loadMapFile, MAP_FILE, type MapEntry } from "./mapping";
 import { loadTokens } from "./tokens";
 
 export interface PlannedFile {
@@ -49,8 +50,10 @@ export function planProjectExport(root: string, tree: IrNode, assets: Record<str
   if (stack.framework === "html") warnings.push("No React, Vue, Svelte or React Native dependency found: generated a plain HTML page.");
   const index = indexComponents(stack);
   const tokens = loadTokens(stack);
-  const { map, path: mapFile, error } = loadMapFile(root);
+  const { map: own, path: mapFile, error } = loadMapFile(root);
   if (error) warnings.push(error);
+  // Code Connect files in the project link components too; the map file wins.
+  const map = connectionsAsMap(readConnections(root), own);
 
   const name = opts.name ? pascal(opts.name) : pascal(tree.name);
   const ext = stack.framework === "vue" ? "vue" : stack.framework === "svelte" ? "svelte" : stack.framework === "html" ? "html" : stack.typescript ? "tsx" : "jsx";
@@ -90,7 +93,7 @@ export function planProjectExport(root: string, tree: IrNode, assets: Record<str
     responsive: true,
     // CSS variables mean nothing to React Native styles.
     tokens: stack.framework === "react-native" ? undefined : counting,
-    resolveComponent: (n) => (n === tree || !n.component ? null : matcher.match({ name: n.component.name, props: n.component.props, text: n.component.text })?.use ?? null),
+    resolveComponent: (n) => (n === tree || !n.component ? null : matcher.match({ name: n.component.name, id: n.component.id, props: n.component.props, text: n.component.text })?.use ?? null),
   });
 
   const files: PlannedFile[] = code.files.map((f) => ({ path: stack.framework === "html" ? componentFile : `${dir}/${f.path}`, content: f.content, kind: "code" as const }));
@@ -128,4 +131,27 @@ export function writePlan(root: string, files: PlannedFile[], overwrite: boolean
     writeFileSync(target, next);
     return { path: f.path, status: "created" as const };
   });
+}
+
+/** export_code connect: Code Connect files (or map entries), coverage, drift and parity for the file's components. */
+export function planConnectExport(root: string, figma: FigmaComponent[], opts: { fileKey?: string; outDir?: string; framework?: Framework } = {}) {
+  const stack = detectStack(root);
+  if (opts.framework) stack.framework = opts.framework;
+  const { map, path: mapFile, error } = loadMapFile(root);
+  const plan = planConnect(stack, indexComponents(stack), map, loadTokens(stack), figma, opts);
+  if (error) plan.warnings.unshift(error);
+  return { stack, mapFile, ...plan };
+}
+
+/** Adds entries to figma-bridge.map.json; entries already there are kept as they are. */
+export function writeMapAdditions(root: string, additions: Record<string, MapEntry>): { path: string; added: string[] } | null {
+  const names = Object.keys(additions);
+  if (!names.length) return null;
+  const { map, error } = loadMapFile(root);
+  if (error) throw new Error(error);
+  const components = { ...(map.components ?? {}) };
+  const added = names.filter((n) => !(n in components));
+  for (const n of added) components[n] = additions[n]!;
+  if (added.length) writeFileSync(join(root, MAP_FILE), JSON.stringify({ ...map, components }, null, 2) + "\n");
+  return { path: MAP_FILE, added };
 }

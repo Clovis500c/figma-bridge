@@ -9,12 +9,16 @@ import { importPath, type Stack } from "./detect";
 export interface FigmaInstance {
   /** Main component name; for a variant, the name of its component set. */
   name: string;
+  /** Node id of that component or set: a mapping or Code Connect file that names it wins over the name. */
+  id?: string;
   props: Record<string, string | boolean>;
   /** First text inside the instance (a label when the component takes children). */
   text?: string;
 }
 
 export interface MapEntry {
+  /** The Figma component or set this entry is for (export_code connect records it; survives renames). */
+  nodeId?: string;
   /** Import path of the code component (default: from the index). */
   import?: string;
   /** Code component name (default: the Figma name). */
@@ -42,9 +46,9 @@ export function loadMapFile(root: string): { map: MapFile; path?: string; error?
   }
 }
 
-const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+export const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
 /** "Buttons/Primary Button" → "primarybutton"; "Button/Primary" (a path) keeps "button". */
-function figmaKeys(name: string): string[] {
+export function figmaKeys(name: string): string[] {
   const parts = name.split("/").map((p) => p.trim()).filter(Boolean);
   return [...new Set([norm(name), norm(parts[parts.length - 1] ?? name), norm(parts[0] ?? name)])].filter(Boolean);
 }
@@ -82,12 +86,30 @@ const VARIANT_ALIASES = ["variant", "type", "style", "kind", "appearance", "inte
 const STATE_PROPS = /^(state|status|interaction|hover|pressed|focus(ed)?)$/i;
 const LABEL_PROPS = /^(label|text|title|content|value|children|caption|name)$/i;
 
-function findProp(props: PropInfo[], figmaName: string): PropInfo | undefined {
+export function findProp(props: PropInfo[], figmaName: string): PropInfo | undefined {
   const k = norm(figmaName);
   const direct = props.find((p) => norm(p.name) === k || norm(p.name) === k.replace(/^(show|has|is|with)/, ""));
   if (direct) return direct;
   if (VARIANT_ALIASES.includes(k)) return props.find((p) => p.name === "variant") ?? props.find((p) => VARIANT_ALIASES.includes(norm(p.name)));
   return undefined;
+}
+
+/** The code component for a Figma component: its map entry (by node id, then name), else by name and props. */
+export function findCodeComponent(index: CodeComponent[], map: MapFile, name: string, propNames: string[], id?: string): { entry?: MapEntry; component?: CodeComponent } | null {
+  const entries = map.components ?? {};
+  const keys = figmaKeys(name);
+  const entryKey = (id ? Object.keys(entries).find((k) => entries[k]?.nodeId === id) : undefined) ?? Object.keys(entries).find((k) => k === name || keys.includes(norm(k)));
+  const entry = entryKey !== undefined ? entries[entryKey] : undefined;
+  if (entry?.ignore) return null;
+  const wanted = entry?.name ? [norm(entry.name)] : keys;
+  let candidates = index.filter((c) => wanted.includes(norm(c.name)));
+  // No exact name: a prefixed one ("AppButton", "UserAvatar" for "Button", "Avatar").
+  if (!candidates.length && !entry?.name) candidates = index.filter((c) => keys.some((k) => k.length >= 4 && (norm(c.name).endsWith(k) || norm(c.name).startsWith(k))));
+  // Several candidates: prefer the one whose props cover the Figma properties.
+  const score = (c: CodeComponent) => propNames.filter((p) => findProp(c.props, p)).length + (c.source === "project" || c.source === "shadcn" ? 0.5 : 0) + (wanted.includes(norm(c.name)) ? 10 : 0);
+  const component = candidates.sort((a, b) => score(b) - score(a))[0];
+  if (!component && !entry?.import) return null;
+  return { entry, component };
 }
 
 export interface MatchResult {
@@ -109,26 +131,8 @@ export class ComponentMatcher {
     private fromFile: string,
   ) {}
 
-  private find(inst: FigmaInstance): { entry?: MapEntry; component?: CodeComponent } | null {
-    const entries = this.map.components ?? {};
-    const keys = figmaKeys(inst.name);
-    const entryKey = Object.keys(entries).find((k) => k === inst.name || keys.includes(norm(k)));
-    const entry = entryKey !== undefined ? entries[entryKey] : undefined;
-    if (entry?.ignore) return null;
-    const wanted = entry?.name ? [norm(entry.name)] : keys;
-    let candidates = this.index.filter((c) => wanted.includes(norm(c.name)));
-    // No exact name: a prefixed one ("AppButton", "UserAvatar" for "Button", "Avatar").
-    if (!candidates.length && !entry?.name) candidates = this.index.filter((c) => keys.some((k) => k.length >= 4 && (norm(c.name).endsWith(k) || norm(c.name).startsWith(k))));
-    // Several candidates: prefer the one whose props cover the Figma properties.
-    const score = (c: CodeComponent) =>
-      Object.keys(inst.props).filter((p) => findProp(c.props, p)).length + (c.source === "project" || c.source === "shadcn" ? 0.5 : 0) + (wanted.includes(norm(c.name)) ? 10 : 0);
-    const component = candidates.sort((a, b) => score(b) - score(a))[0];
-    if (!component && !entry?.import) return null;
-    return { entry, component };
-  }
-
   match(inst: FigmaInstance): MatchResult | null {
-    const found = this.find(inst);
+    const found = findCodeComponent(this.index, this.map, inst.name, Object.keys(inst.props), inst.id);
     if (!found) {
       this.unmatched.set(inst.name, (this.unmatched.get(inst.name) ?? 0) + 1);
       return null;

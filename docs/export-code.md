@@ -68,6 +68,10 @@ For names or props that don't match, add a mapping file at the project root:
 
 Keys are Figma component (or component set) names. `props` maps a Figma property to a code prop, with optional value
 translations; mapping to `"children"` puts the value inside the component. `ignore` always generates the layers.
+An entry with `"nodeId"` matches that component whatever its name.
+
+Code Connect files already in the project (`*.figma.tsx`) link components too, by node id. `connect: true` creates
+them and reports coverage, drift and design-code parity: see [Code Connect, drift and parity](code-connect.md).
 
 ## Generated code
 

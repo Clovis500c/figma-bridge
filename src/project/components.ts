@@ -26,7 +26,7 @@ export interface CodeComponent {
 const COMPONENT_DIRS = /(^|\/)(components?|ui|lib\/components|app\/components|src\/components|widgets|elements|design-system)(\/|$)/i;
 
 /** Text of the balanced block starting at the opening bracket at `start`. */
-function block(text: string, start: number, open = "{", close = "}"): string {
+export function block(text: string, start: number, open = "{", close = "}"): string {
   let depth = 0;
   for (let i = start; i < text.length; i++) {
     const ch = text[i];
@@ -43,7 +43,7 @@ function block(text: string, start: number, open = "{", close = "}"): string {
 }
 
 /** Splits on separators that are not nested in brackets or strings. */
-function splitTop(body: string, seps: string): string[] {
+export function splitTop(body: string, seps: string): string[] {
   const out: string[] = [];
   let depth = 0;
   let cur = "";
@@ -215,7 +215,7 @@ const LIBRARY_PACKAGES: Record<string, string> = { mui: "@mui/material", chakra:
 
 export function indexComponents(stack: Stack, max = 400): CodeComponent[] {
   const exts = stack.framework === "vue" ? /\.vue$/ : stack.framework === "svelte" ? /\.svelte$/ : /\.(tsx|jsx)$/;
-  const files = listFiles(stack.root, (f) => exts.test(f) && COMPONENT_DIRS.test(f) && !/\.(test|spec|stories)\./.test(f), max);
+  const files = listFiles(stack.root, (f) => exts.test(f) && COMPONENT_DIRS.test(f) && !/\.(test|spec|stories|figma)\./.test(f), max);
   const out: CodeComponent[] = [];
   for (const file of files) {
     let src: string;

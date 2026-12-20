@@ -206,6 +206,35 @@ check(
   !inProject.isError && inProject.data.stack?.framework === "react" && existsSync(projectFile) && /export default function SelftestCard/.test(readFileSync(projectFile, "utf8")),
   { stack: inProject.data.stack?.kind, files: inProject.data.files, error: inProject.data.error },
 );
+// Code Connect: a Button set made here maps to the fixture's shadcn Button.
+const kit = await call("run_script", {
+  code: `
+    await figma.loadFontAsync({ family: "Inter", style: "Medium" });
+    const make = (size, h, px) => {
+      const c = figma.createComponent();
+      c.name = "Variant=Primary, Size=" + size;
+      c.layoutMode = "HORIZONTAL"; c.primaryAxisAlignItems = "CENTER"; c.counterAxisAlignItems = "CENTER";
+      c.paddingLeft = c.paddingRight = px; c.itemSpacing = 8; c.cornerRadius = 6;
+      c.primaryAxisSizingMode = "AUTO"; c.counterAxisSizingMode = "FIXED"; c.resize(80, h);
+      c.fills = utils.solid("#0D99FF");
+      const t = figma.createText(); t.fontName = { family: "Inter", style: "Medium" }; t.characters = "Buy"; t.fontSize = 14;
+      c.appendChild(t);
+      return c;
+    };
+    const set = figma.combineAsVariants([make("Medium", 36, 16), make("Small", 30, 12)], figma.currentPage);
+    set.name = "Button"; set.x = -4000;
+    return set.id;
+  `,
+});
+const connect = await call("export_code", { nodeId: kit.data.result, projectPath: projectCopy, connect: true, write: true });
+const ccFile = join(projectCopy, "src", "components", "Button.figma.tsx");
+const btn = connect.data.components?.[0];
+check(
+  "export_code (connect)",
+  !connect.isError && btn?.status === "new" && existsSync(ccFile) && /figma\.enum\("Size", \{ "Medium": "default", "Small": "sm" \}\)/.test(readFileSync(ccFile, "utf8")) && btn.parity?.issues?.some((i: any) => i.property === "height" && i.figma === 30),
+  { coverage: connect.data.coverage, parity: btn?.parity, drift: btn?.drift?.length, error: connect.data.error },
+);
+await call("run_script", { code: `const n = await figma.getNodeByIdAsync(${JSON.stringify(kit.data.result)}); if (n) n.remove();` });
 rmSync(projectCopy, { recursive: true, force: true });
 if (inProject.data.preview) rmSync(inProject.data.preview, { recursive: true, force: true });
 
