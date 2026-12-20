@@ -108,6 +108,8 @@ export function installFigma(opts: {
   textStyles?: any[];
   effectStyles?: any[];
   editorType?: string;
+  /** Team library collections (figma.teamLibrary) and their variables. */
+  library?: { key: string; name: string; libraryName: string; variables: { key: string; name: string; resolvedType: string }[] }[];
 }) {
   const root: any = {
     type: "DOCUMENT",
@@ -120,7 +122,26 @@ export function installFigma(opts: {
   };
   for (const p of opts.pages) p.parent = root;
   const collections = opts.collections ?? [];
-  const variables: MockVariable[] = (opts.variables ?? []).map((v: any) => ({
+  const collectionMethods = (c: any) => {
+    c.renameMode = (id: string, name: string) => (c.modes.find((m: any) => m.modeId === id).name = name);
+    c.addMode = (name: string) => {
+      const modeId = `${c.id}-m${c.modes.length + 1}`;
+      c.modes.push({ modeId, name });
+      return modeId;
+    };
+    return c;
+  };
+  collections.forEach(collectionMethods);
+  const variableMethods = (v: any) => ({
+    ...v,
+    setValueForMode(this: any, modeId: string, value: any) {
+      this.valuesByMode[modeId] = value;
+    },
+    remove(this: any) {
+      variables.splice(variables.indexOf(this), 1);
+    },
+  });
+  const variables: MockVariable[] = (opts.variables ?? []).map((v0: any) => variableMethods(v0)).map((v: any) => ({
     description: "",
     remote: false,
     hiddenFromPublishing: false,
@@ -172,13 +193,38 @@ export function installFigma(opts: {
     },
     variables: {
       async getLocalVariablesAsync() {
-        return variables;
+        return variables.slice(); // a fresh array, like Figma
       },
       async getLocalVariableCollectionsAsync() {
         return collections;
       },
       async getVariableByIdAsync(id: string) {
-        return variables.find((v) => v.id === id) ?? null;
+        return variables.find((v) => v.id === id) ?? imported.find((v) => v.id === id) ?? null;
+      },
+      createVariableCollection(name: string) {
+        const id = `c${collections.length + 1}-new`;
+        const c = collectionMethods({ id, name, modes: [{ modeId: `${id}-m1`, name: "Mode 1" }], defaultModeId: `${id}-m1` });
+        collections.push(c);
+        return c;
+      },
+      createVariable(name: string, collection: any, resolvedType: string) {
+        const v: any = variableMethods({ id: `v-new-${variables.length + 1}-${name}`, name, resolvedType, valuesByMode: {}, variableCollectionId: collection.id, scopes: ["ALL_SCOPES"], description: "", remote: false, hiddenFromPublishing: false });
+        variables.push(v);
+        return v;
+      },
+      createVariableAlias(v: any) {
+        return { type: "VARIABLE_ALIAS", id: v.id };
+      },
+      async importVariableByKeyAsync(key: string) {
+        for (const c of opts.library ?? []) {
+          const lv = c.variables.find((x) => x.key === key);
+          if (lv) {
+            const v: any = { id: `lib-${key}`, key, name: lv.name, resolvedType: lv.resolvedType, remote: true, valuesByMode: {}, variableCollectionId: `lib-${c.key}` };
+            imported.push(v);
+            return v;
+          }
+        }
+        throw new Error("not found");
       },
       async getVariableCollectionByIdAsync(id: string) {
         return collections.find((c) => c.id === id) ?? null;
@@ -188,7 +234,20 @@ export function installFigma(opts: {
       },
     },
     ui: { postMessage() {} },
+    ...(opts.library
+      ? {
+          teamLibrary: {
+            async getAvailableLibraryVariableCollectionsAsync() {
+              return opts.library!.map((c) => ({ key: c.key, name: c.name, libraryName: c.libraryName }));
+            },
+            async getVariablesInLibraryCollectionAsync(key: string) {
+              return opts.library!.find((c) => c.key === key)?.variables ?? [];
+            },
+          },
+        }
+      : {}),
   };
+  const imported: any[] = [];
   // Node creation, enough for build: frames, text, shapes, FigJam and Slides nodes.
   const sublayer = () => ({ characters: "", fontName: { family: "Inter", style: "Medium" }, fontSize: 16, fills: [], getRangeAllFontNames: () => [{ family: "Inter", style: "Medium" }] });
   const created = (type: string, extra: Record<string, any> = {}) => {

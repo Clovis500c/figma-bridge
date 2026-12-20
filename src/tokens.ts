@@ -11,6 +11,8 @@ export interface VariableSpec {
   values: Record<string, TokenValue>;
   description?: string;
   scopes?: string[];
+  /** Figma variable id recorded by an export: a token renamed in code renames that variable. */
+  id?: string;
 }
 
 export interface CollectionSpec {
@@ -429,7 +431,8 @@ function fromW3c(input: Obj, opts: NormalizeOptions): TokenSet {
                 ? "easing"
                 : inferType(Object.values(values));
     const scopes = Array.isArray(t.bridge?.scopes) ? t.bridge.scopes.map(String) : undefined;
-    target.variables.push({ name, type, values, description: t.description, ...(scopes ? { scopes } : {}) });
+    const id = typeof t.bridge?.id === "string" ? t.bridge.id : undefined;
+    target.variables.push({ name, type, values, description: t.description, ...(scopes ? { scopes } : {}), ...(id ? { id } : {}) });
   }
   return {
     collections: [...collections].filter(([, c]) => c.variables.length).map(([name, c]) => ({ name, modes: [...c.modes], variables: c.variables })),

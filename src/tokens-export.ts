@@ -19,6 +19,8 @@ export interface XVariable {
   description?: string;
   scopes?: string[];
   hidden?: boolean;
+  /** Figma variable id: DTCG files keep it so a rename in code can be synced back. */
+  id?: string;
 }
 export interface XCollection {
   name: string;
@@ -632,7 +634,7 @@ function toDtcg(model: Model): string {
       const others = c.modes.slice(1).filter((m) => v.values[m] !== undefined);
       const ext: Record<string, any> = {};
       if (others.length) ext.modes = Object.fromEntries(others.map((m) => [m, literal(v, v.values[m]!)]));
-      if (v.scopes) ext["figma-bridge"] = { scopes: v.scopes };
+      if (v.scopes || v.id) ext["figma-bridge"] = { ...(v.id ? { id: v.id } : {}), ...(v.scopes ? { scopes: v.scopes } : {}) };
       if (Object.keys(ext).length) token.$extensions = ext;
       setPath(group, v.name.split("/"), token);
     }

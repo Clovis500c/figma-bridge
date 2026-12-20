@@ -481,15 +481,17 @@ W3C: design tokens with $value/$type (color, dimension, number, fontFamily, font
 TAILWIND: {theme:{colors, spacing, borderRadius, fontSize, extend}} → color/*, spacing/*, radius/*, font-size/* variables and text/* styles.
 Use them in build with "var:color/primary", "style:Heading/H1", and modes:{"Theme":"Dark"} on a frame.
 EXPORT (action:"export"): every local variable (all modes, aliases kept as references) and style → formats: dtcg (W3C DTCG JSON, re-importable with its collections and modes), css (custom properties, one block per mode: [data-theme="dark"]), tailwind (v3 preset + tokens.css), tailwind4 (@theme), scss, ts (typed const), json (the SIMPLE format above). Writes the files into path (a folder) or returns their text. Re-exporting an unchanged file gives identical files.
-Example: {"action":"export","formats":["css","tailwind4","ts"],"path":"C:/app/src/styles"}`,
+Example: {"action":"export","formats":["css","tailwind4","ts"],"path":"C:/app/src/styles"}
+SYNC (action:"sync", path: a token JSON file in the project, e.g. the dtcg export): applies code-side changes back to Figma. DTCG exports keep each variable's id, so a token renamed in code renames its variable; new tokens are created, values and aliases updated; aliases may name library variables (imported). Returns changed, and missing: variables of the synced collections the file no longer lists. They are deleted only with deleteMissing:true (bound layers lose the binding): show the list to the user first. Library collections are never copied locally: sync them in the library file (file argument).`,
     inputSchema: {
       tokens: z.object({}).passthrough().optional().describe("Tokens to write, in one of the formats above"),
-      action: z.enum(["write", "export"]).optional().describe("Default: write when tokens are given, else export"),
+      action: z.enum(["write", "export", "sync"]).optional().describe("Default: write when tokens are given, else export"),
       format: z.enum(["auto", "simple", "w3c", "tailwind"]).optional().describe("Input format for write, default auto"),
       collection: z.string().optional().describe('Collection for W3C/Tailwind tokens (default "Tokens" / "Tailwind")'),
       mode: z.string().optional().describe('Mode that receives W3C/Tailwind values (default "Default")'),
       formats: z.array(z.enum(FORMATS)).optional().describe('Export formats, default ["dtcg","css"]'),
-      path: z.string().optional().describe("Export folder (created if missing), or a file path when exporting one format; omit to get the text back"),
+      path: z.string().optional().describe("Export: folder (created if missing), or a file path for one format; omit to get the text back. Sync: the token file to read"),
+      deleteMissing: z.boolean().optional().describe("Sync: delete the variables the file no longer lists (after the user confirmed the missing list)"),
       collections: z.array(z.string()).optional().describe("Export only these collections"),
       modeSelector: z.string().optional().describe('CSS selector for non-default modes, default [data-theme="{mode}"] ({collection} also works)'),
     },
@@ -512,6 +514,19 @@ Example: {"action":"export","formats":["css","tailwind4","ts"],"path":"C:/app/sr
           written.push({ format: f.format, path: target, status: await writeIfChanged(target, f.content) });
         }
         return ok({ counts, files: written, ...(warnings.length ? { warnings } : {}) });
+      }
+      if (args.action === "sync") {
+        if (!args.path) throw new BridgeError("sync needs path: the token JSON file to apply (for example the dtcg file design_tokens exported).", "BAD_ARGS");
+        let tokens: Record<string, unknown>;
+        try {
+          tokens = JSON.parse(await readFile(args.path, "utf8"));
+        } catch (e) {
+          throw new BridgeError(`Cannot read ${args.path} as JSON: ${(e as Error).message}`, "BAD_ARGS");
+        }
+        const set = normalizeTokens(tokens, args);
+        const r = await bridge.request<Record<string, unknown>>("design_tokens", { collections: set.collections, styles: set.styles, warnings: set.warnings, sync: true, deleteMissing: !!args.deleteMissing }, 120_000);
+        if (r.missing) r.next = "These variables are not in the file any more. Confirm with the user, then sync again with deleteMissing:true to delete them.";
+        return ok(r);
       }
       if (!args.tokens) throw new BridgeError("Give tokens to write, or action:\"export\".", "BAD_ARGS");
       const set = normalizeTokens(args.tokens as Record<string, unknown>, args);

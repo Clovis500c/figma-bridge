@@ -19,7 +19,7 @@ as text. `collections` limits the export to some collections.
 
 | Format | File | Content |
 |---|---|---|
-| `dtcg` | `tokens.json` | W3C Design Tokens. One top-level group per collection, other modes in `$extensions.modes`, aliases as `{Collection.path.to.token}`. Styles are in a `styles` group (color, gradient, typography, shadow). `design_tokens` reads it back into the same collections and modes. |
+| `dtcg` | `tokens.json` | W3C Design Tokens. One top-level group per collection, other modes in `$extensions.modes`, aliases as `{Collection.path.to.token}`, each variable's id in `$extensions["figma-bridge"].id`. Styles are in a `styles` group (color, gradient, typography, shadow). `design_tokens` reads it back into the same collections and modes. |
 | `css` | `tokens.css` | Custom properties: default modes in `:root`, every other mode in its own block (`[data-theme="dark"]` by default, see `modeSelector`). Aliases are `var(--…)`. Paint and effect styles become `--color-*` and `--shadow-*`, text styles `.text-*` classes. |
 | `tailwind` | `tailwind.preset.js` + `tokens.css` | Tailwind v3 preset (`presets: [require("./tailwind.preset.js")]`) whose values are the CSS variables, so modes keep working. |
 | `tailwind4` | `theme.css` | Tailwind v4 `@theme` block using the theme namespaces (`--color-*`, `--spacing-*`, `--radius-*`, `--text-*` with `--line-height`, `--font-*`, `--shadow-*`…), plus mode overrides. |
@@ -31,6 +31,27 @@ Variables are sorted into Tailwind categories by their scopes, then their names:
 `radius`); font size; font weight; line height; letter spacing; opacity; spacing (`GAP`, `WIDTH_HEIGHT`, `space`,
 `gap`, `padding`, `size`). Numbers are written in px except weights, opacities and ratios. Variable names that exist in
 two collections get the collection as a prefix.
+
+## Syncing code changes back
+
+When developers change the tokens in code, apply the file back to Figma:
+
+```json
+{ "action": "sync", "path": "C:/app/src/styles/tokens.json" }
+```
+
+`path` is any token file `design_tokens` reads (DTCG, simple JSON, Tailwind theme as JSON). New tokens become
+variables, changed values and aliases are updated, and a token whose key was renamed in a DTCG export renames its
+variable (the id in `$extensions` says which one), so the layers bound to it keep their binding. An alias may name a
+variable of an enabled library: it is imported and used.
+
+The result lists what `changed` and the `missing` variables: those of the synced collections the file no longer
+lists. Nothing is deleted until you call again with `"deleteMissing": true`, after checking the list with the
+user (layers bound to a deleted variable lose the binding and keep its last value).
+
+A collection that comes from a library is never copied into the file: its variables can only change in the library
+file. Open it in Figma and run the same sync there (`file` argument when several files are connected). Renames work
+only from DTCG exports (other files carry no ids: a renamed token there is a new variable plus a missing one).
 
 ## Design system health
 

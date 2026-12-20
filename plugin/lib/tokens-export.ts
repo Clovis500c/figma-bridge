@@ -78,7 +78,7 @@ export async function exportTokens(p: any) {
       if (v.variableCollectionId !== col.id) continue;
       const values: any = {};
       for (let m = 0; m < modes.length; m++) values[modes[m].name] = await value(v.valuesByMode[modes[m].modeId], v.resolvedType);
-      const item: any = { name: v.name, type: TYPES[v.resolvedType] || "string", values: values };
+      const item: any = { name: v.name, id: v.id, type: TYPES[v.resolvedType] || "string", values: values };
       if (v.description) item.description = v.description;
       if (v.scopes && v.scopes.length && !(v.scopes.length === 1 && v.scopes[0] === "ALL_SCOPES")) item.scopes = v.scopes.slice();
       if (v.hiddenFromPublishing) item.hidden = true;

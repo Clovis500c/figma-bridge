@@ -2,7 +2,7 @@
 // then round-trips a script, a screenshot, an image and an SVG. Leaves the file unchanged.
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { cpSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -290,6 +290,23 @@ check(
   "design_tokens export",
   !exp1.isError && /--color-surface: var\(--color-bg\);/.test(exportedCss) && (singleModeNote(tk1) || /\[data-theme="dark"\]/.test(exportedCss)) && exp2.data.files?.every((f: any) => f.status === "unchanged"),
   { files: exp1.data.files?.map((f: any) => `${f.format}:${f.status}`), again: exp2.data.files?.map((f: any) => f.status), error: exp1.data.error },
+);
+// Code-side changes back to Figma: rename a token in the DTCG file (the id follows), then remove it.
+const dtcgPath = join(exportDir, "tokens.json");
+const dtcg = JSON.parse(readFileSync(dtcgPath, "utf8"));
+const flags = dtcg["selftest tokens"].flag;
+flags.launched = flags.beta;
+delete flags.beta;
+writeFileSync(dtcgPath, JSON.stringify(dtcg));
+const synced = await call("design_tokens", { action: "sync", path: dtcgPath });
+delete flags.launched;
+writeFileSync(dtcgPath, JSON.stringify(dtcg));
+const preview = await call("design_tokens", { action: "sync", path: dtcgPath });
+const pruned = await call("design_tokens", { action: "sync", path: dtcgPath, deleteMissing: true });
+check(
+  "design_tokens sync",
+  !synced.isError && synced.data.counts?.variables.renamed === 1 && preview.data.missing?.[0] === "selftest tokens/flag/launched" && pruned.data.deleted?.length === 1,
+  { changed: synced.data.changed, missing: preview.data.missing, deleted: pruned.data.deleted, error: synced.data.error ?? pruned.data.error },
 );
 rmSync(exportDir, { recursive: true, force: true });
 const w3c = await call("design_tokens", { tokens: { selftest: { $type: "dimension", gap: { $value: "8px" } } }, collection: "selftest tokens", mode: "Light" });

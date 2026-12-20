@@ -1,12 +1,16 @@
 // Writes a design system: variable collections with modes, and paint/text/effect styles.
-// Idempotent: everything is matched by name and updated in place. The server normalizes
-// simple JSON, W3C tokens and Tailwind themes into the shape handled here.
+// Idempotent: everything is matched by name (variables by id first, so a token renamed in code renames
+// the variable) and updated in place. Aliases may point to library variables. With sync, variables the
+// tokens no longer list are reported, and deleted only when asked. The server normalizes simple JSON,
+// W3C tokens and Tailwind themes into the shape handled here.
 import { lineHeight, shadowEffect, toPaint } from "./build";
 import { codeError, invalidateCaches, loadFont, localStyles, parseFont, parseHex } from "./util";
 
 interface Count {
   created: number;
   updated: number;
+  renamed?: number;
+  deleted?: number;
 }
 
 const TYPES: { [t: string]: VariableResolvedDataType } = {
@@ -66,12 +70,18 @@ export async function designTokens(p: any) {
     throw codeError("No tokens found: give collections and/or styles (see the tool description for the accepted formats)", "BAD_ARGS");
   }
 
-  if (collections.length) await writeVariables(collections, counts, warnings);
+  const sync: Sync = { changed: [], missing: [], library: [] };
+  if (collections.length) await writeVariables(collections, counts, warnings, p.sync ? sync : null, !!p.deleteMissing);
   invalidateCaches(); // styles may reference the variables just written
   await writeStyles(styles, counts, warnings);
   invalidateCaches();
 
   const out: any = { counts: counts };
+  if (p.sync) {
+    out.changed = sync.changed.slice(0, 200);
+    if (sync.missing.length) out[p.deleteMissing ? "deleted" : "missing"] = sync.missing.slice(0, 200);
+    if (sync.library.length) out.library = sync.library;
+  }
   if (warnings.length) out.warnings = warnings.slice(0, 60);
   return out;
 }
@@ -85,9 +95,47 @@ interface Pending {
   modeIds: { [name: string]: string };
 }
 
-async function writeVariables(specs: any[], counts: any, warnings: string[]) {
+interface Sync {
+  /** Variables whose name, values or description changed. */
+  changed: string[];
+  /** Local variables of the synced collections that the tokens no longer list. */
+  missing: string[];
+  /** Collections that come from a library: not written here. */
+  library: string[];
+}
+
+/** Library variables the file can use, by "Collection/name" and by name (teamLibrary permission). */
+async function libraryVariables(): Promise<{ collections: string[]; byName: { [n: string]: { key: string; resolvedType: string } } }> {
+  const out = { collections: [] as string[], byName: {} as { [n: string]: { key: string; resolvedType: string } } };
+  try {
+    // Reading figma.teamLibrary throws when the manifest lacks the permission (an older plugin copy).
+    const lib: any = (figma as any).teamLibrary;
+    if (!lib || typeof lib.getAvailableLibraryVariableCollectionsAsync !== "function") return out;
+    const cols: any[] = await lib.getAvailableLibraryVariableCollectionsAsync();
+    for (let i = 0; i < cols.length; i++) {
+      out.collections.push(cols[i].name);
+      const vars: any[] = await lib.getVariablesInLibraryCollectionAsync(cols[i].key);
+      for (let k = 0; k < vars.length; k++) {
+        const item = { key: vars[k].key, resolvedType: vars[k].resolvedType };
+        out.byName[cols[i].name + "/" + vars[k].name] = item;
+        if (!out.byName[vars[k].name]) out.byName[vars[k].name] = item;
+      }
+    }
+  } catch (e) {
+    // No permission or no libraries: aliases resolve to local variables only.
+  }
+  return out;
+}
+
+const snapshot = function (v: Variable) {
+  return v.name + "|" + v.description + "|" + JSON.stringify(v.valuesByMode);
+};
+
+async function writeVariables(specs: any[], counts: any, warnings: string[], sync: Sync | null, deleteMissing: boolean) {
   const allCollections = await figma.variables.getLocalVariableCollectionsAsync();
   const allVars = await figma.variables.getLocalVariablesAsync();
+  const byId: { [id: string]: Variable } = {};
+  for (let i = 0; i < allVars.length; i++) byId[allVars[i].id] = allVars[i];
   const byName: { [qualified: string]: Variable } = {};
   const collName: { [id: string]: string } = {};
   for (let i = 0; i < allCollections.length; i++) collName[allCollections[i].id] = allCollections[i].name;
@@ -97,11 +145,50 @@ async function writeVariables(specs: any[], counts: any, warnings: string[]) {
   };
   for (let i = 0; i < allVars.length; i++) index(allVars[i], collName[allVars[i].variableCollectionId]);
 
+  // Aliases to names that are not local may be library variables: import those first.
+  const wanted: string[] = [];
+  for (let c = 0; c < specs.length; c++) {
+    const vars: any[] = specs[c].variables || [];
+    for (let i = 0; i < vars.length; i++) {
+      const values = vars[i].values || {};
+      const keys = Object.keys(values);
+      for (let k = 0; k < keys.length; k++) {
+        const a = values[keys[k]] && values[keys[k]].alias;
+        if (a && !byName[specs[c].name + "/" + a] && !byName[a]) wanted.push(String(a));
+      }
+    }
+  }
+  let library: { collections: string[]; byName: { [n: string]: { key: string; resolvedType: string } } } | null = null;
+  const localNames: { [n: string]: boolean } = {};
+  for (let i = 0; i < allCollections.length; i++) localNames[allCollections[i].name] = true;
+  const needsLibrary = wanted.length > 0 || specs.some(function (s) {
+    return !localNames[s.name];
+  });
+  if (needsLibrary) library = await libraryVariables();
+  for (let i = 0; i < wanted.length && library; i++) {
+    const hit = library.byName[wanted[i]];
+    if (!hit || byName[wanted[i]]) continue;
+    try {
+      const imported = await figma.variables.importVariableByKeyAsync(hit.key);
+      byName[wanted[i]] = imported;
+    } catch (e) {
+      warnings.push('Library variable "' + wanted[i] + '" could not be imported: ' + ((e as Error).message || e));
+    }
+  }
+
   const pending: Pending[] = [];
+  const listed: { [id: string]: boolean } = {};
+  const synced: VariableCollection[] = [];
   for (let c = 0; c < specs.length; c++) {
     const spec = specs[c];
     let collection: VariableCollection | null = null;
     for (let i = 0; i < allCollections.length; i++) if (allCollections[i].name === spec.name) collection = allCollections[i];
+    if (!collection && library && library.collections.indexOf(spec.name) !== -1) {
+      // Library variables are read-only here: change them in the library file (design_tokens with file:<library>).
+      warnings.push('"' + spec.name + '" is a library collection: its variables can only change in the library file. Open it and run design_tokens there (file argument).');
+      if (sync) sync.library.push(spec.name);
+      continue;
+    }
     const fresh = !collection;
     if (!collection) {
       collection = figma.variables.createVariableCollection(String(spec.name));
@@ -111,12 +198,32 @@ async function writeVariables(specs: any[], counts: any, warnings: string[]) {
     }
     const modeIds = ensureModes(collection, spec.modes || [], fresh, counts, warnings);
 
+    synced.push(collection);
     const existing: { [name: string]: Variable } = {};
     for (let i = 0; i < allVars.length; i++) if (allVars[i].variableCollectionId === collection.id) existing[allVars[i].name] = allVars[i];
     const vars: any[] = spec.variables || [];
     for (let i = 0; i < vars.length; i++) {
       const v = vars[i];
-      const item: Pending = { variable: existing[v.name] || null, spec: v, collection: collection, modeIds: modeIds };
+      let found: Variable | null = existing[v.name] || null;
+      // The id an export recorded wins over the name: the token was renamed in code.
+      const known = v.id ? byId[v.id] : null;
+      if (known && known.variableCollectionId === collection.id && known.name !== v.name) {
+        if (existing[v.name]) {
+          warnings.push('"' + known.name + '" → "' + v.name + '": that name is taken, not renamed');
+        } else {
+          delete existing[known.name];
+          if (sync) sync.changed.push(known.name + " → " + v.name);
+          known.name = String(v.name);
+          existing[known.name] = known;
+          index(known, collection.name);
+          counts.variables.renamed = (counts.variables.renamed || 0) + 1;
+          found = known;
+        }
+      } else if (known && known.variableCollectionId !== collection.id) {
+        warnings.push('"' + v.name + '": its variable is in another collection; Figma cannot move variables between collections');
+      }
+      if (found) listed[found.id] = true;
+      const item: Pending = { variable: found, spec: v, collection: collection, modeIds: modeIds };
       if (item.variable && v.type && TYPES[v.type] && item.variable.resolvedType !== TYPES[v.type]) {
         warnings.push('"' + v.name + '" exists as ' + item.variable.resolvedType + ", cannot change it to " + TYPES[v.type] + ": skipped");
         continue;
@@ -154,6 +261,7 @@ async function writeVariables(specs: any[], counts: any, warnings: string[]) {
       continue;
     }
     if (!item.spec.created) counts.variables.updated++;
+    const before = sync && !item.spec.created ? snapshot(v) : "";
     if (item.spec.description !== undefined) v.description = String(item.spec.description);
     if (Array.isArray(item.spec.scopes)) {
       try {
@@ -187,6 +295,21 @@ async function writeVariables(specs: any[], counts: any, warnings: string[]) {
         } catch (e) {
           warnings.push('"' + v.name + '": ' + ((e as Error).message || e));
         }
+      }
+    }
+    if (sync && (item.spec.created ? true : before !== snapshot(v)) && sync.changed.indexOf(v.name) === -1) sync.changed.push(item.spec.created ? v.name + " (new)" : v.name);
+  }
+
+  if (!sync) return;
+  for (let i = 0; i < pending.length; i++) if (pending[i].variable) listed[(pending[i].variable as Variable).id] = true;
+  for (let c = 0; c < synced.length; c++) {
+    for (let i = 0; i < allVars.length; i++) {
+      const v = allVars[i];
+      if (v.variableCollectionId !== synced[c].id || listed[v.id]) continue;
+      sync.missing.push(synced[c].name + "/" + v.name);
+      if (deleteMissing) {
+        v.remove();
+        counts.variables.deleted = (counts.variables.deleted || 0) + 1;
       }
     }
   }
