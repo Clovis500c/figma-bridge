@@ -89,3 +89,24 @@ standalone export.
 
 Without `projectPath`, `export_code` writes a standalone page or component to a temp folder, in the framework and
 styling you choose (default HTML + CSS).
+
+## Component docs
+
+`export_code {docs:true}` writes one Markdown page per component (all the file's components, or those inside
+`nodeId`) and a `README.md` index:
+
+- the description and a link to the component in Figma;
+- properties with their type, values and default;
+- a variants table: width × height, padding (CSS shorthand), gap, radius, fill and the tokens each variant uses;
+- the tokens, each with the variants that use it when not all do;
+- text layers with their style, font, size and color;
+- accessibility: targets under 24px and text contrast under 4.5:1, per variant;
+- with `projectPath`: the code component's import and the Code Connect drift and parity findings
+  (see [Code Connect](code-connect.md));
+- with `FIGMA_TOKEN`: a changelog. The components are read at each of the last `history` versions (default 10)
+  and compared in turn, newest first: what was created, renamed, added, removed or changed (size, fill, stroke,
+  radius, padding, gap, font, text), with the version's label, date and author. Changes not yet saved in a
+  version show as "since the last version". Moving a component on the canvas is not a change.
+
+With `projectPath` and `write:true` the pages go to `outDir` (default `docs/components`); pages already there are
+kept unless `overwrite:true`. Otherwise they go to a temp folder, given as `preview`.

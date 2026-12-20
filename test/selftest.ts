@@ -234,6 +234,15 @@ check(
   !connect.isError && btn?.status === "new" && existsSync(ccFile) && /figma\.enum\("Size", \{ "Medium": "default", "Small": "sm" \}\)/.test(readFileSync(ccFile, "utf8")) && btn.parity?.issues?.some((i: any) => i.property === "height" && i.figma === 30),
   { coverage: connect.data.coverage, parity: btn?.parity, drift: btn?.drift?.length, error: connect.data.error },
 );
+const docs = await call("export_code", { nodeId: kit.data.result, docs: true, history: 3 });
+const docPage = docs.data.preview ? join(docs.data.preview, "docs", "components", "Button.md") : "";
+const docText = docPage && existsSync(docPage) ? readFileSync(docPage, "utf8") : "";
+check(
+  "export_code (docs)",
+  !docs.isError && /\| Primary \| Medium \| \d+×36 \| 0 16 \|/.test(docText) && docText.includes("## Changelog") && existsSync(join(docs.data.preview, "docs", "components", "README.md")),
+  { files: docs.data.files?.length, changelog: docs.data.changelog, error: docs.data.error, sample: docText.slice(0, 400) },
+);
+if (docs.data.preview) rmSync(docs.data.preview, { recursive: true, force: true });
 await call("run_script", { code: `const n = await figma.getNodeByIdAsync(${JSON.stringify(kit.data.result)}); if (n) n.remove();` });
 rmSync(projectCopy, { recursive: true, force: true });
 if (inProject.data.preview) rmSync(inProject.data.preview, { recursive: true, force: true });

@@ -15,7 +15,8 @@ import { type Board, boardMermaid, planDiagramUpdate } from "./diagram-sync";
 import { buildSpecMarkdown, registerGuides, type ToolDoc, workflowMarkdown } from "./guides";
 import { exportRoblox } from "./roblox/export";
 import { diffLayer, diffTrees, fileKeyFrom, FigmaRest, type RestNode, threadComments, TOKEN_HELP } from "./rest";
-import type { FigmaComponent } from "./project/connect";
+import type { ConnectEntry, FigmaComponent } from "./project/connect";
+import { type ChangelogEntry, changelogs, planDocs } from "./project/docs";
 import { planConnectExport, planProjectExport, writeMapAdditions, writePlan } from "./project/plan";
 import { normalizeTokens } from "./tokens";
 import { type ExportData, exportTokenFiles, type Format, FORMATS } from "./tokens-export";
@@ -316,6 +317,7 @@ const CODE_GUIDE = [
   "drift: Figma properties or variant options with no code prop or value, code values no Figma variant shows, required code props with no Figma property, and Code Connect files that read properties or options Figma no longer has (or miss new ones). Fix it in Figma or code, or add figma-bridge.map.json props/values.",
   "parity, per resting variant (hover and pressed are skipped): height, padding (only the sides code sets), gap, radius, font size and weight, read from cva/Tailwind classes, a Vue/Svelte <style>, styled-components or Name.module.css. Notes flag Figma variables with no project token of the same name, raw colors that are no token, targets under 24px, text contrast under 4.5:1 and clickable <div>s.",
   "After connect write:true, publish to Dev Mode from the project: npx figma connect publish (needs @figma/code-connect and a Figma access token). Without the file key (plugins installed from the Community don't get it) URLs say FILE_KEY: replace it with the key from the file's link.",
+  "export_code {docs:true} writes one Markdown page per component and an index: properties, a variants table (size, padding, gap, radius, fill, tokens), tokens with the variants that use them, text styles, accessibility, and with projectPath the code import, drift and parity. With FIGMA_TOKEN, a changelog: what changed in each component between the last versions (history, default 10), moves on the canvas left out. projectPath + write:true puts the pages in outDir (default docs/components); existing pages are kept unless overwrite:true.",
 ];
 
 const ROBLOX_GUIDE = [
@@ -932,6 +934,9 @@ server.registerTool(
       "figma.enum/boolean/string props) or figma-bridge.map.json entries, reads the Code Connect files already in the project (export_code uses them too), and reports coverage, " +
       "drift (Figma properties or options with no code prop or value, required code props with no Figma property, Code Connect files out of date) and design-code parity " +
       "(height, padding, gap, radius, font size and weight per variant against cva/Tailwind classes or CSS; variables without a project token; raw colors; target size and contrast).\n" +
+      "DOCS (docs:true): one Markdown page per component (or those inside nodeId) and an index: properties, variants with size, padding, radius, fill and tokens, tokens per variant, " +
+      "text styles, accessibility, the code component and parity (with projectPath), and a changelog from the file's version history (needs FIGMA_TOKEN). " +
+      "Written to outDir (default docs/components) with projectPath + write:true, else to a temp folder.\n" +
       "WITHOUT projectPath: framework and styling as given (default html + css), files written to a temp folder. Name layers well: names become class and component names.",
     inputSchema: {
       nodeId: z.string().optional(),
@@ -943,10 +948,13 @@ server.registerTool(
       write: z.boolean().optional().describe("projectPath only: write the files into the project"),
       overwrite: z.boolean().optional().describe("With write: replace existing files that differ"),
       connect: z.boolean().optional().describe("projectPath only: link components to code (Code Connect), with coverage, drift and parity. nodeId limits it to the components inside"),
+      docs: z.boolean().optional().describe("Component documentation in Markdown, one page per component; nodeId limits it to the components inside"),
+      history: z.number().int().min(0).max(30).optional().describe("docs: versions read for the changelog, default 10 (0: none)"),
     },
   },
-  ({ nodeId, projectPath, framework, styling, name, outDir, write, overwrite, connect }) =>
-    track("export_code", `${nodeId ?? "(selection)"} ${projectPath ?? `${framework ?? "html"}/${styling ?? "css"}`}${connect ? " connect" : ""}`, async () => {
+  ({ nodeId, projectPath, framework, styling, name, outDir, write, overwrite, connect, docs, history }) =>
+    track("export_code", `${nodeId ?? "(selection)"} ${projectPath ?? `${framework ?? "html"}/${styling ?? "css"}`}${connect ? " connect" : ""}${docs ? " docs" : ""}`, async () => {
+      if (docs) return ok(await exportDocs({ nodeId, projectPath, outDir, write, overwrite, framework, history }));
       if (connect) {
         if (!projectPath) throw new BridgeError("connect needs projectPath: the root of the app whose components the design maps to.", "BAD_ARGS");
         const specs = await bridge.request<{ components: FigmaComponent[]; truncated: boolean }>("component_specs", { nodeId, detail: true, variants: true }, 180_000);
@@ -1039,6 +1047,60 @@ server.registerTool(
       return { content: [{ type: "text", text: json(meta) }, { type: "text", text }] };
     }),
 );
+
+/** export_code {docs:true}: Markdown pages for the file's components. */
+async function exportDocs(a: { nodeId?: string; projectPath?: string; outDir?: string; write?: boolean; overwrite?: boolean; framework?: string; history?: number }) {
+  const specs = await bridge.request<{ components: FigmaComponent[]; truncated: boolean }>("component_specs", { nodeId: a.nodeId, detail: true, variants: true }, 180_000);
+  if (!specs.components.length) throw new BridgeError("No components found: select a page, section or component set, or pass nodeId.", "NOT_FOUND");
+  const session = await bridge.current().catch(() => null);
+  const warnings: string[] = [];
+  let entries: ConnectEntry[] | undefined;
+  if (a.projectPath) {
+    const plan = planConnectExport(a.projectPath, specs.components, { fileKey: session?.fileKey, framework: a.framework === "html" ? undefined : (a.framework as never) });
+    entries = plan.entries;
+  }
+  // The changelog compares the components at each saved version, newest first.
+  let logs: Map<string, ChangelogEntry[]> | undefined;
+  let changelogNote: string | undefined;
+  const history = a.history ?? 10;
+  if (!history) changelogNote = "Changelog not read (history:0).";
+  else if (!process.env.FIGMA_TOKEN) changelogNote = "No changelog: set FIGMA_TOKEN to read the file's version history.";
+  else {
+    try {
+      const { rest, key } = await restContext();
+      const ids = specs.components.map((c) => c.id);
+      const versions = await rest.versions(key, history);
+      const nodesAt = new Map<string, Record<string, any>>([["now", await rest.nodes(key, ids)]]);
+      for (const v of versions) nodesAt.set(v.id, await rest.nodes(key, ids, v.id));
+      logs = changelogs(ids, versions, nodesAt);
+    } catch (e) {
+      changelogNote = `No changelog: ${(e as Error).message}`;
+      warnings.push(changelogNote);
+    }
+  }
+  const dir = (a.outDir ?? "docs/components").replace(/\\/g, "/").replace(/\/$/, "");
+  const files = planDocs(specs.components, dir, { fileKey: session?.fileKey, entries, changelogs: logs, changelogNote });
+  let written: { path: string; status: string }[] | null = null;
+  let preview: string | undefined;
+  if (a.projectPath && a.write) written = writePlan(a.projectPath, files, !!a.overwrite);
+  else {
+    preview = join(OUT_DIR, `docs-${Date.now()}`);
+    for (const f of files) {
+      mkdirSync(dirname(join(preview, f.path)), { recursive: true });
+      writeFileSync(join(preview, f.path), f.content);
+    }
+  }
+  return {
+    components: specs.components.length,
+    files: files.map((f) => ({ path: f.path, ...(written ? { status: written.find((w) => w.path === f.path)?.status } : {}) })),
+    ...(preview ? { preview } : {}),
+    changelog: logs ? { versions: history, components: [...logs.values()].filter((l) => l.length).length } : changelogNote,
+    ...(specs.truncated ? { truncated: "Only the first 300 components: pass nodeId (a page or section) for the rest." } : {}),
+    ...(warnings.length ? { warnings } : {}),
+    sample: String(files[0]?.content ?? "").slice(0, 2500),
+    ...(a.projectPath && !a.write ? { next: "Call again with write:true to add the pages to the project (existing pages are kept unless overwrite:true)." } : {}),
+  };
+}
 
 /** Asset file names in the tree, after the server picked their real extension. */
 function renameAssets(n: IrNode, names: Record<string, string>): IrNode {
