@@ -1895,9 +1895,13 @@
     const c = parseHex(hex);
     return { type: "SOLID", color: { r: c.r, g: c.g, b: c.b }, opacity: c.a };
   }
+  var DEFAULT_LABEL_FONT = { family: "Inter", style: "Medium" };
   async function setSublayerText(sub, text, opts) {
     const font = sub.fontName;
-    if (font !== figma.mixed)
+    if (font !== figma.mixed && !font.family && !(opts && opts.font)) {
+      await loadFont(DEFAULT_LABEL_FONT);
+      sub.fontName = DEFAULT_LABEL_FONT;
+    } else if (font !== figma.mixed)
       await loadFont(font);
     else if (sub.characters.length) {
       const fonts = sub.getRangeAllFontNames(0, sub.characters.length);
@@ -2042,8 +2046,13 @@
       n.strokeWeight = s.strokeWidth;
     if (s.dashed)
       n.dashPattern = [8, 6];
-    if (s.label !== undefined && s.label !== "")
-      await setSublayerText(n.text, s.label);
+    try {
+      if (s.label !== undefined && s.label !== "")
+        await setSublayerText(n.text, s.label);
+    } catch (e) {
+      n.remove();
+      throw e;
+    }
     return n;
   }
 
@@ -3519,7 +3528,10 @@
       }
       try {
         const n = await createConnector(c.spec, ends[0], ends[1]);
-        c.parent.appendChild(n);
+        const a = await figma.getNodeByIdAsync(ends[0]);
+        const b = await figma.getNodeByIdAsync(ends[1]);
+        const shared = a && b && a.parent && a.parent === b.parent && a.parent.type === "SECTION" && a.parent !== c.parent ? a.parent : null;
+        (shared || c.parent).appendChild(n);
         if (c.spec.name)
           n.name = String(c.spec.name);
         if (c.spec.key !== undefined)

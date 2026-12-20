@@ -34,10 +34,16 @@ function solid(color: string): SolidPaint {
   return { type: "SOLID", color: { r: c.r, g: c.g, b: c.b }, opacity: c.a };
 }
 
+const DEFAULT_LABEL_FONT: FontName = { family: "Inter", style: "Medium" };
+
 /** Text inside a sticky, shape, connector or table cell: load its font, then set it. */
 export async function setSublayerText(sub: TextSublayerNode, text: any, opts?: any) {
   const font = sub.fontName;
-  if (font !== figma.mixed) await loadFont(font as FontName);
+  // A new connector's label has no font yet ({family:""}): give it FigJam's default before typing.
+  if (font !== figma.mixed && !(font as FontName).family && !(opts && opts.font)) {
+    await loadFont(DEFAULT_LABEL_FONT);
+    sub.fontName = DEFAULT_LABEL_FONT;
+  } else if (font !== figma.mixed) await loadFont(font as FontName);
   else if (sub.characters.length) {
     const fonts = sub.getRangeAllFontNames(0, sub.characters.length);
     for (let i = 0; i < fonts.length; i++) await loadFont(fonts[i]);
@@ -174,6 +180,11 @@ export async function createConnector(s: any, fromId: string, toId: string): Pro
   if (s.color || s.stroke) n.strokes = [solid(s.color || s.stroke)];
   if (typeof s.strokeWidth === "number") n.strokeWeight = s.strokeWidth;
   if (s.dashed) n.dashPattern = [8, 6];
-  if (s.label !== undefined && s.label !== "") await setSublayerText(n.text, s.label);
+  try {
+    if (s.label !== undefined && s.label !== "") await setSublayerText(n.text, s.label);
+  } catch (e) {
+    n.remove();
+    throw e;
+  }
   return n;
 }

@@ -94,6 +94,23 @@ describe("Mermaid diagram types", () => {
     expect(() => diagramSpec({ source: "gantt\n Odd : sometime" })).toThrow(/no tasks/);
   });
 
+  test("an edge back up the flow goes round the side", () => {
+    const edges = (src: string) => diagramSpec({ source: src }).children.filter((c: any) => c.type === "connector");
+    const [down, up] = edges("flowchart TB\n A --> B\n B --> A");
+    expect(down.fromMagnet).toBeUndefined();
+    expect([up.fromMagnet, up.toMagnet]).toEqual(["RIGHT", "RIGHT"]);
+    expect(edges("flowchart LR\n A --> B\n B --> A")[1].toMagnet).toBe("BOTTOM");
+    // Left to right, a long label pushes the next row away so it fits between them.
+    const xs = (src: string) => diagramSpec({ source: src }).children.filter((c: any) => c.type === "shape").map((c: any) => c.x);
+    const [a, b] = xs("flowchart LR\n A -->|a much longer label here| B");
+    const [c, e] = xs("flowchart LR\n A --> B");
+    expect(b - a).toBeGreaterThan(e - c + 100);
+    // A --> C skips B, which sits in its way.
+    const skip = edges("flowchart TB\n A --> B\n B --> C\n A --> C")[2];
+    expect(["LEFT", "RIGHT"]).toContain(skip.fromMagnet);
+    expect(edges("flowchart TB\n A --> B\n B --> C\n A --> C")[0].fromMagnet).toBeUndefined();
+  });
+
   test("flowcharts keep working and every layer has a key", () => {
     const spec = diagramSpec({ source: "flowchart LR\n A[Start] --> B{OK?}\n B -->|yes| C\n B --> C" });
     const keys = spec.children.map((c: any) => c.key);

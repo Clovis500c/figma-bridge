@@ -393,7 +393,10 @@ function layeredSpec(source: string, spec: Record<string, any>): Record<string, 
   if (!d.nodes.length) throw new Error('diagram: no nodes found. Example: source:"flowchart LR\\n A[Start] --> B{OK?}\\n B -->|yes| C(Done)"');
   const stickies = spec.as === "stickies";
   const STICKY = { w: 240, h: 240 };
-  const lay = layoutDiagram(d, stickies ? { size: () => STICKY, gap: 80, layerGap: 120 } : {});
+  // Left to right, edge labels sit between the rows: leave them room (about 8 px a character at 16 px).
+  const longest = Math.max(0, ...d.edges.map((e) => (e.label ?? "").length));
+  const labelGap = d.direction === "LR" || d.direction === "RL" ? longest * 8 + 80 : 0;
+  const lay = layoutDiagram(d, stickies ? { size: () => STICKY, gap: 80, layerGap: Math.max(120, labelGap) } : { layerGap: Math.max(100, labelGap) });
   const pad = 80;
   const head = 60;
   const inGroup = new Map<string, Subgraph>();
@@ -429,8 +432,41 @@ function layeredSpec(source: string, spec: Record<string, any>): Record<string, 
   }
   for (const n of d.nodes) if (!inGroup.has(n.id)) children.push(nodeSpec(n, pad, pad + head));
   const seen = new Map<string, number>();
+  const horizontal = d.direction === "LR" || d.direction === "RL";
+  const sign = d.direction === "BT" || d.direction === "RL" ? -1 : 1;
+  const depth = (id: string) => {
+    const p = lay.positions.get(id)!;
+    return sign * (horizontal ? p.x : p.y);
+  };
+  // Is there a node between the two ends, along the flow and across it?
+  const blocked = (from: string, to: string) => {
+    const a = lay.positions.get(from)!;
+    const b = lay.positions.get(to)!;
+    const lo = Math.min(depth(from), depth(to));
+    const hi = Math.max(depth(from), depth(to));
+    const c0 = Math.min(horizontal ? a.y : a.x, horizontal ? b.y : b.x);
+    const c1 = Math.max(horizontal ? a.y + a.h : a.x + a.w, horizontal ? b.y + b.h : b.x + b.w);
+    return d.nodes.some((n) => {
+      if (n.id === from || n.id === to) return false;
+      const p = lay.positions.get(n.id)!;
+      const at = depth(n.id);
+      const x0 = horizontal ? p.y : p.x;
+      const x1 = x0 + (horizontal ? p.h : p.w);
+      return at > lo && at < hi && x1 > c0 && x0 < c1;
+    });
+  };
   for (const e of d.edges) {
     const pair = `${e.from}->${e.to}`;
+    // An edge back up the flow would run straight through the nodes between: send it round one side instead.
+    const side = horizontal ? "BOTTOM" : "RIGHT";
+    let back: Record<string, string> = e.from !== e.to && depth(e.to) < depth(e.from) ? { fromMagnet: side, toMagnet: side } : {};
+    // A forward edge that skips a row with a node in its way goes round on the source's side.
+    if (!back.fromMagnet && blocked(e.from, e.to)) {
+      const a = lay.positions.get(e.from)!;
+      const b = lay.positions.get(e.to)!;
+      const s = horizontal ? (a.y + a.h / 2 <= b.y + b.h / 2 ? "TOP" : "BOTTOM") : a.x + a.w / 2 <= b.x + b.w / 2 ? "LEFT" : "RIGHT";
+      back = { fromMagnet: s, toMagnet: s };
+    }
     const nth = (seen.get(pair) ?? 0) + 1;
     seen.set(pair, nth);
     children.push({
@@ -442,6 +478,7 @@ function layeredSpec(source: string, spec: Record<string, any>): Record<string, 
       ...(e.dashed ? { dashed: true } : {}),
       ...(e.thick ? { strokeWidth: 4 } : {}),
       ...(e.arrow ? {} : { endArrow: "none" }),
+      ...back,
       line: spec.line ?? "elbowed",
     });
   }

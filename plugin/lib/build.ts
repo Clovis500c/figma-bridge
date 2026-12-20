@@ -645,7 +645,11 @@ async function createConnectors(ctx: Ctx): Promise<number> {
     }
     try {
       const n = await createConnector(c.spec, ends[0], ends[1]);
-      c.parent.appendChild(n);
+      // FigJam routes a connector in its parent's coordinates: two ends inside a nested section need it there too.
+      const a = await figma.getNodeByIdAsync(ends[0]);
+      const b = await figma.getNodeByIdAsync(ends[1]);
+      const shared = a && b && a.parent && a.parent === b.parent && a.parent.type === "SECTION" && a.parent !== c.parent ? (a.parent as SectionNode) : null;
+      (shared || c.parent).appendChild(n);
       if (c.spec.name) n.name = String(c.spec.name);
       if (c.spec.key !== undefined) n.setPluginData("fb-key", String(c.spec.key));
       made++;
