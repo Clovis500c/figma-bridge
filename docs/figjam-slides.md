@@ -30,7 +30,7 @@ conversation. Calls to different files run in parallel.
 
 ### Diagrams
 
-`{type:"diagram", source}` turns Mermaid into FigJam layers inside a section. Flowcharts, state diagrams and ER diagrams become shapes and connectors laid out in layers; sequence diagrams become participants, lifelines and messages; gantt charts a timeline of bars.
+`{type:"diagram", source}` turns Mermaid into FigJam layers inside a section. Flowcharts, state diagrams and ER diagrams become shapes and connectors laid out in layers; sequence diagrams become participants, lifelines and messages; gantt charts a timeline of bars. Layers never overlap: the layout places nodes without their subgraphs, then a subgraph's section that would cover another node moves clear of it, across the flow so every node keeps its layer.
 
 ```json
 {
@@ -63,7 +63,7 @@ Build the same diagram with `update` set to its section id:
 { "type": "diagram", "update": "12:345", "source": "flowchart LR\n  A([Cart]) --> B{Signed in?}\n  B -->|yes| C[Pay]" }
 ```
 
-Every layer a diagram makes has a key (`diagram:B`, `diagram:edge:A->B`), stored on the layer. An update compares the new source with those keys: it rewords and reshapes the layers that changed, removes the nodes and edges that left the source, and adds the new ones. Layers the team moved stay where they are, and stickies, notes and connectors the team added have no key, so they are never touched. A layer the team renamed keeps its name. Sequence diagrams and gantt charts are laid out again, since their places follow from their order; the team's own layers still stay. The section grows when the diagram needs more room, never shrinks.
+Every layer a diagram makes has a key (`diagram:B`, `diagram:edge:A->B`), stored on the layer. An update compares the new source with those keys: it rewords and reshapes the layers that changed, removes the nodes and edges that left the source, and adds the new ones. Layers the team moved stay where they are, and stickies, notes and connectors the team added have no key, so they are never touched. New layers never land on what stays (the team's stickies, nodes they moved): each one moves across the flow until it is clear, and the section grows to fit. A layer the team renamed keeps its name. Sequence diagrams and gantt charts are laid out again, since their places follow from their order; the team's own layers still stay. The section grows when the diagram needs more room, never shrinks.
 
 ### Reading a board back as Mermaid
 

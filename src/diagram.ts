@@ -401,6 +401,33 @@ function layeredSpec(source: string, spec: Record<string, any>): Record<string, 
   const head = 60;
   const inGroup = new Map<string, Subgraph>();
   for (const g of d.subgraphs) for (const id of g.nodes) if (!inGroup.has(id)) inGroup.set(id, g);
+  const membersOf = (g: Subgraph) => g.nodes.filter((id) => inGroup.get(id) === g);
+  // A subgraph's section: its members, 40 px around them and a header for its title.
+  const groupBox = (ids: string[]): Box => {
+    const ps = ids.map((id) => lay.positions.get(id)!);
+    const x0 = Math.min(...ps.map((p) => p.x)) - 40;
+    const y0 = Math.min(...ps.map((p) => p.y)) - head;
+    return { x: x0, y: y0, w: Math.max(...ps.map((p) => p.x + p.w)) + 40 - x0, h: Math.max(...ps.map((p) => p.y + p.h)) + 40 - y0 };
+  };
+  // Hitboxes: the layout places nodes without their subgraphs, so a section could cover a node that is not in it,
+  // or another section. Each subgraph (with its members) and each lone node is a box; boxes that overlap move
+  // across the flow, which keeps every node in its layer.
+  const units = [
+    ...d.subgraphs.map(membersOf).filter((ids) => ids.length).map((ids) => ({ ids, box: groupBox(ids) })),
+    ...d.nodes.filter((n) => !inGroup.has(n.id)).map((n) => ({ ids: [n.id], box: { ...lay.positions.get(n.id)! } })),
+  ];
+  const before = units.map((u) => ({ x: u.box.x, y: u.box.y }));
+  clearOverlaps(units.map((u) => u.box), [], d.direction === "LR" || d.direction === "RL" ? "y" : "x", 20);
+  units.forEach((u, i) => {
+    const dx = u.box.x - before[i]!.x;
+    const dy = u.box.y - before[i]!.y;
+    if (dx || dy) for (const id of u.ids) {
+      const p = lay.positions.get(id)!;
+      lay.positions.set(id, { ...p, x: p.x + dx, y: p.y + dy });
+    }
+  });
+  const width = Math.max(lay.width, ...units.map((u) => u.box.x + u.box.w));
+  const height = Math.max(lay.height, ...units.map((u) => u.box.y + u.box.h));
   const nodeSpec = (n: DiagramNode, dx: number, dy: number) => {
     const p = lay.positions.get(n.id)!;
     const base = { name: n.label.split("\n")[0] || n.id, key: `${spec.key ?? "diagram"}:${n.id}`, x: Math.round(p.x + dx), y: Math.round(p.y + dy) };
@@ -412,22 +439,18 @@ function layeredSpec(source: string, spec: Record<string, any>): Record<string, 
   const children: Record<string, any>[] = [];
   // Subgraphs: a section around their nodes, with the nodes inside it.
   for (const g of d.subgraphs) {
-    const members = g.nodes.filter((id) => inGroup.get(id) === g).map((id) => d.nodes.find((n) => n.id === id)!);
-    if (!members.length) continue;
-    const ps = members.map((n) => lay.positions.get(n.id)!);
-    const x0 = Math.min(...ps.map((p) => p.x)) - 40;
-    const y0 = Math.min(...ps.map((p) => p.y)) - head;
-    const x1 = Math.max(...ps.map((p) => p.x + p.w)) + 40;
-    const y1 = Math.max(...ps.map((p) => p.y + p.h)) + 40;
+    const ids = membersOf(g);
+    if (!ids.length) continue;
+    const box = groupBox(ids);
     children.push({
       type: "section",
       key: `${spec.key ?? "diagram"}:subgraph:${g.id}`,
       name: g.label,
-      x: Math.round(x0 + pad),
-      y: Math.round(y0 + pad + head),
-      w: Math.round(x1 - x0),
-      h: Math.round(y1 - y0),
-      children: members.map((n) => nodeSpec(n, -x0, -y0)),
+      x: Math.round(box.x + pad),
+      y: Math.round(box.y + pad + head),
+      w: Math.round(box.w),
+      h: Math.round(box.h),
+      children: ids.map((id) => nodeSpec(d.nodes.find((n) => n.id === id)!, -box.x, -box.y)),
     });
   }
   for (const n of d.nodes) if (!inGroup.has(n.id)) children.push(nodeSpec(n, pad, pad + head));
@@ -487,10 +510,36 @@ function layeredSpec(source: string, spec: Record<string, any>): Record<string, 
     name: spec.name ?? "Diagram",
     ...(spec.x !== undefined ? { x: spec.x } : {}),
     ...(spec.y !== undefined ? { y: spec.y } : {}),
-    w: Math.round(lay.width + pad * 2),
-    h: Math.round(lay.height + pad * 2 + head),
+    w: Math.round(width + pad * 2),
+    h: Math.round(height + pad * 2 + head),
     children,
   };
+}
+
+export interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * Hitboxes: moves each box of `movable` forward along `axis` until it overlaps, `margin` apart, neither a `fixed`
+ * box nor a movable box placed before it (in order along the axis). Boxes only move forward, past one obstacle at a
+ * time, so it always ends. Changes the boxes in place; returns how many moved.
+ */
+export function clearOverlaps(movable: Box[], fixed: Box[], axis: "x" | "y", margin = 20): number {
+  const hit = (a: Box, b: Box) => a.x < b.x + b.w + margin && b.x < a.x + a.w + margin && a.y < b.y + b.h + margin && b.y < a.y + a.h + margin;
+  const size = axis === "x" ? "w" : "h";
+  const placed = [...fixed];
+  let moved = 0;
+  for (const m of [...movable].sort((a, b) => a[axis] - b[axis])) {
+    const start = m[axis];
+    for (let o = placed.find((p) => hit(m, p)); o; o = placed.find((p) => hit(m, p))) m[axis] = o[axis] + o[size] + margin;
+    if (m[axis] !== start) moved++;
+    placed.push(m);
+  }
+  return moved;
 }
 
 // ─── Sequence diagrams ──────────────────────────────────────────────────────

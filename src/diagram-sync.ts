@@ -1,6 +1,8 @@
 // FigJam diagrams after the first build: update a generated diagram in place (only the layers it made, found by
 // their keys; whatever the team added has no key and is left alone), and read any board back as Mermaid.
 
+import { type Box, clearOverlaps } from "./diagram";
+
 export interface BoardNode {
   id: string;
   key?: string;
@@ -50,6 +52,8 @@ export interface DiagramUpdate {
   connectors: Spec[];
   kept: number;
   teamLayers: number;
+  /** Right and bottom edge of what is created at the diagram's top level, after hitboxes moved it. */
+  extent: { w: number; h: number };
 }
 
 /** Figma shape types for the build shape names a diagram uses. */
@@ -71,11 +75,11 @@ const SHAPE_TYPES: Record<string, string> = {
  * The changes that turn the board into the new diagram spec. relayout (sequence and gantt) replaces every generated
  * layer, since their places follow from their order; otherwise layers the team may have moved keep their place.
  */
-export function planDiagramUpdate(section: Spec, board: Board, opts: { relayout?: boolean } = {}): DiagramUpdate {
+export function planDiagramUpdate(section: Spec, board: Board, opts: { relayout?: boolean; axis?: "x" | "y" } = {}): DiagramUpdate {
   const mine = new Map<string, BoardNode | BoardConnector>();
   for (const n of board.nodes) if (n.key) mine.set(n.key, n);
   for (const c of board.connectors) if (c.key) mine.set(c.key, c);
-  const out: DiagramUpdate = { updates: [], remove: [], create: [], connectors: [], kept: 0, teamLayers: board.nodes.filter((n) => !n.key).length + board.connectors.filter((c) => !c.key).length };
+  const out: DiagramUpdate = { updates: [], remove: [], create: [], connectors: [], kept: 0, teamLayers: board.nodes.filter((n) => !n.key).length + board.connectors.filter((c) => !c.key).length, extent: { w: 0, h: 0 } };
   const wanted = new Set<string>();
   const createIn = (parentId: string, spec: Spec) => {
     let group = out.create.find((g) => g.parentId === parentId);
@@ -117,6 +121,22 @@ export function planDiagramUpdate(section: Spec, board: Board, opts: { relayout?
   visit(section.children ?? [], board.id);
   // relayout: every generated layer is made again at its new place; the team's own layers stay.
   for (const [key, item] of mine) if (opts.relayout || !wanted.has(key)) out.remove.push(item.id);
+  // Hitboxes: a new layer must not land on what stays (the team's stickies, nodes the team moved), so it moves
+  // across the flow until it is clear. Board positions are relative to the diagram; a subgraph's children to it.
+  if (opts.axis) {
+    const staying = board.nodes.filter((n) => !out.remove.includes(n.id));
+    for (const g of out.create) {
+      const inside = g.parentId === board.id ? undefined : board.nodes.find((n) => n.id === g.parentId);
+      const fixed: Box[] = staying.filter((n) => (inside ? n.section === inside.id : !n.section)).map((n) => ({ x: n.x - (inside?.x ?? 0), y: n.y - (inside?.y ?? 0), w: n.w, h: n.h }));
+      const boxes = g.specs.map((s) => ({ x: s.x ?? 0, y: s.y ?? 0, w: s.w ?? 240, h: s.h ?? 240 }));
+      clearOverlaps(boxes, fixed, opts.axis);
+      g.specs.forEach((s, i) => {
+        s.x = Math.round(boxes[i]!.x);
+        s.y = Math.round(boxes[i]!.y);
+        if (!inside) out.extent = { w: Math.max(out.extent.w, s.x + boxes[i]!.w), h: Math.max(out.extent.h, s.y + boxes[i]!.h) };
+      });
+    }
+  }
   return out;
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { diagramKind, diagramSpec, parseDiagram, parseEr, parseGantt, parseSequence, parseState } from "../src/diagram";
+import { clearOverlaps, diagramKind, diagramSpec, parseDiagram, parseEr, parseGantt, parseSequence, parseState } from "../src/diagram";
 import { type Board, type BoardNode, boardMermaid, boardToMermaid, planDiagramUpdate } from "../src/diagram-sync";
 
 describe("Mermaid diagram types", () => {
@@ -94,6 +94,24 @@ describe("Mermaid diagram types", () => {
     expect(() => diagramSpec({ source: "gantt\n Odd : sometime" })).toThrow(/no tasks/);
   });
 
+  test("hitboxes: boxes move along one axis until clear, the rest stays", () => {
+    const fixed = [{ x: 0, y: 0, w: 100, h: 100 }];
+    const boxes = [{ x: 50, y: 50, w: 50, h: 50 }, { x: 50, y: 130, w: 50, h: 50 }, { x: 400, y: 0, w: 50, h: 50 }];
+    expect(clearOverlaps(boxes, fixed, "y", 20)).toBe(2);
+    expect(boxes.map((b) => b.y)).toEqual([120, 190, 0]);
+  });
+
+  test("a subgraph's section never covers a node outside it", () => {
+    const spec = diagramSpec({ source: "flowchart LR\n A --> B\n B -->|yes| C\n B -->|no| D\n subgraph G\n C --> E\n end" });
+    const g = spec.children.find((c: any) => c.type === "section");
+    const lone = spec.children.filter((c: any) => c.type === "shape");
+    for (const n of lone) {
+      const apart = n.x + n.w <= g.x || g.x + g.w <= n.x || n.y + n.h <= g.y || g.y + g.h <= n.y;
+      expect(apart).toBe(true);
+    }
+    expect(spec.h).toBeGreaterThanOrEqual(Math.max(...lone.map((n: any) => n.y + n.h)));
+  });
+
   test("an edge back up the flow goes round the side", () => {
     const edges = (src: string) => diagramSpec({ source: src }).children.filter((c: any) => c.type === "connector");
     const [down, up] = edges("flowchart TB\n A --> B\n B --> A");
@@ -166,6 +184,18 @@ describe("diagram updates in place", () => {
     board.nodes[0]!.name = "Entry point";
     const plan = planDiagramUpdate(diagramSpec({ source: v1.replace("Start", "Begin") }), board);
     expect(plan.updates).toEqual([{ id: board.nodes[0]!.id, text: "Begin" }]);
+  });
+
+  test("hitboxes: a new layer moves off the team's sticky", () => {
+    const board = boardOf(diagramSpec({ source: v1 }));
+    const plan0 = planDiagramUpdate(diagramSpec({ source: v1 + "\n B --> D[Retry]" }), board, { axis: "y" });
+    const d0 = plan0.create[0]!.specs[0]!;
+    board.nodes.push({ id: "team9", type: "STICKY", name: "Note", text: "Note", x: d0.x, y: d0.y, w: 240, h: 240 });
+    const plan = planDiagramUpdate(diagramSpec({ source: v1 + "\n B --> D[Retry]" }), board, { axis: "y" });
+    const d = plan.create[0]!.specs[0]!;
+    expect(d.x).toBe(d0.x);
+    expect(d.y).toBeGreaterThanOrEqual(d0.y + 240 + 20);
+    expect(plan.extent.h).toBe(d.y + d.h);
   });
 
   test("an unchanged diagram changes nothing", () => {

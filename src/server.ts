@@ -10,7 +10,7 @@ import { Bridge, BridgeError, callTarget } from "./bridge";
 import { iconSvg, searchIcons } from "./icons";
 import { imageInfo } from "./image";
 import { generateCode, type IrNode } from "./codegen";
-import { diagramSpec } from "./diagram";
+import { diagramSpec, parseDiagram } from "./diagram";
 import { type Board, boardMermaid, planDiagramUpdate } from "./diagram-sync";
 import { buildSpecMarkdown, registerGuides, type ToolDoc, workflowMarkdown } from "./guides";
 import { exportRoblox } from "./roblox/export";
@@ -168,10 +168,12 @@ async function updateDiagram(spec: Record<string, any>) {
     throw new BridgeError((e as Error).message, "BAD_ARGS");
   }
   const kind = expanded.diagram.kind as string;
-  const plan = planDiagramUpdate(expanded, board, { relayout: kind === "sequence" || kind === "gantt" });
+  const relayout = kind === "sequence" || kind === "gantt";
+  const flow = relayout ? undefined : parseDiagram(String(spec.source)).direction;
+  const plan = planDiagramUpdate(expanded, board, { relayout, axis: flow ? (flow === "LR" || flow === "RL" ? "y" : "x") : undefined });
   const applied = await bridge.request<{ updated: number; removed: number }>(
     "diagram_apply",
-    { updates: plan.updates, remove: plan.remove, grow: { id: board.id, w: expanded.w, h: expanded.h }, meta: { id: board.id, value: expanded.diagram } },
+    { updates: plan.updates, remove: plan.remove, grow: { id: board.id, w: Math.max(expanded.w, plan.extent.w + 80), h: Math.max(expanded.h, plan.extent.h + 80) }, meta: { id: board.id, value: expanded.diagram } },
     60_000,
   );
   const ids: Record<string, string> = {};
@@ -268,6 +270,7 @@ const INSTRUCTIONS = [
   "3. Verify → screenshot {returnImage:true} and audit, then fix. To reproduce a mockup: compare {nodeId, reference}, fix the largest regions, compare again until mismatchPercent stops dropping.",
   "4. checkpoint {action:'save'} before risky edits to existing work. Each command is one Ctrl+Z step for the user.",
   "Read build's warnings: they name every property it ignored or converted, with the right name.",
+  "Long run_script work: for…of loops or await utils.each(items, fn), never forEach over thousands of layers: loops pause on their own so Figma never freezes.",
   "Name every layer by its role (Header, CardList, Title, PrimaryButton; components as Category/Variant), never Frame 12: names become class names in code.",
   "Target unclear → wait_for_selection. No file connected → ask the user to run Plugins → Development → Figma Bridge in Figma; versionMismatch in list_sessions → ask them to reopen it.",
   "Full reference: the guide tool, topics workflow, build-spec, run-script, code, figjam-slides, naming, roblox.",
@@ -277,13 +280,16 @@ const INSTRUCTIONS = [
 const WORKFLOW = [
   "1. get_context, then get_design_system when the file has styles, variables or components: reuse them instead of raw values. find locates layers by name, text, type, style or component across pages.",
   "2. New UI → build (one call per screen or section, with auto-layout; grid, rich text spans, component sets with variants, prototype reactions). Editing existing design → describe it first, then build into it (parentId) or run_script.",
-  "3. Design system → design_tokens writes variables (with Light/Dark modes) and styles from simple JSON, W3C tokens or a Tailwind theme; build uses them via var:, style: and modes. design_tokens {action:'export'} writes them back as CSS, Tailwind, SCSS, TS or DTCG.",
+  "3. Design system → design_tokens writes variables (with Light/Dark modes) and styles from simple JSON, W3C tokens or a Tailwind theme; build uses them via var:, style: and modes. design_tokens {action:'export'} writes them back as CSS, Tailwind, SCSS, TS or DTCG. design_tokens {action:'sync', path} brings code-side changes back (renames, new tokens, values, aliases).",
   "4. Verify → screenshot with returnImage:true, and audit to catch contrast, overflow and naming issues. Fix, then check again. audit {scope:'design-system'} scores the file's design system; audit {fix:true} binds raw values to variables and styles.",
   "Reproduce a mockup or screenshot: build it at the mockup's size → compare {nodeId, reference, returnImage:true} → fix the largest regions → compare again until mismatchPercent stops dropping.",
-  "5. Before risky changes to existing work → checkpoint {action:'save'}; restore if the result is worse. Each command is one Ctrl+Z step for the user.",
+  "5. Before risky changes to existing work → checkpoint {action:'save'}; restore if the result is worse, or checkpoint {action:'diff'} to list what changed since (layers added, removed, changed; no token needed). Each command is one Ctrl+Z step for the user.",
   "build checks the spec before running it: CSS-style names (borderRadius, backgroundColor, fontSize), units (\"16px\"), \"100%\" sizes and rgb() colors are converted and reported; unknown properties are reported with the closest valid name. Fix the spec when warnings say something was ignored.",
   "Existing website or HTML → import_web turns it into editable auto-layout frames (one per viewport); then compare against the returned reference screenshot.",
-  "When the target is unclear, wait_for_selection asks the user to pick it in Figma. prototype links screens, annotate leaves Dev Mode notes, export_code turns a frame into code; give it projectPath to reuse the project's components and tokens.",
+  "When the target is unclear, wait_for_selection asks the user to pick it in Figma. prototype links screens, annotate leaves Dev Mode notes, export_code turns a frame into code; give it projectPath to reuse the project's components and tokens. export_code {connect:true} links components to code (Code Connect, drift, parity) and {docs:true} writes a page per component (guide code).",
+  "FigJam: build {type:'diagram', source:<Mermaid>} lays out flowchart, state, ER, sequence and gantt diagrams with layers that never overlap; the same spec with update:'<section id>' changes it in place, keeps the team's stickies and moves new layers off them; describe {nodeId, format:'mermaid'} reads any board back.",
+  "Drawing: build vectors take SVG paths or points, text on a path, variable-width strokes, brushes and hand-drawn wobble (guide build-spec).",
+  "Long work never freezes Figma: run_script loops and long commands (build, audit, describe, export_code) pause every 250 ms so the canvas keeps repainting. In run_script, write for…of or await utils.each(items, fn) instead of forEach for thousands of layers (guide run-script).",
   "Icons: search_icons, then insert_icon or {icon:'set:name'} in build. Save helpers you will reuse with the snippets tool.",
   "The user can cancel a command from the plugin (code CANCELLED): build stops, a script may still finish, so check the file before retrying.",
   "With FIGMA_TOKEN set: comments reads and posts file comments pinned to layers, versions lists the history and diffs a version against now.",
@@ -347,7 +353,7 @@ On a layer inside a component: bind:"Label" links a text to a text property (cre
 PROTOTYPE: reactions:[{trigger:"click", action:"navigate", to:"Details", transition:"smart", duration:300}] on any layer (see the prototype tool).
 SECTION: {type:"section", name, children (placed with x/y), w?, h?} (wraps its children when no size).
 FIGJAM files: {type:"sticky", text, color:"yellow"|"blue"|…|"#hex", wide?}, {type:"shape", shape:"rounded"|"square"|"ellipse"|"diamond"|"database"|"hexagon"|…, text, w, h, fill, stroke}, {type:"connector", from, to, label?, line:"elbowed"|"straight"|"curved", dashed?, endArrow?:"arrow"|"none"} (from/to: layer name, key or id; any node can set key:"a"), {type:"table", rows:[["Name","Role"],["Ada","Eng"]]}, {type:"codeBlock", code, language:"typescript"}.
-DIAGRAM (FigJam): {type:"diagram", source:"flowchart LR\\n A[Start] --> B{Valid?}\\n B -->|yes| C(Done)\\n B -.->|no| A", as?:"shapes"|"stickies", name?} lays out Mermaid: flowchart (shapes [] () {} (()) [()] {{}}, edges --> --- -.-> ==> with |labels|, subgraphs → sections), stateDiagram-v2 ([*], composite states, <<choice>>), erDiagram (attributes, cardinalities), sequenceDiagram (participants, messages, notes) and gantt (YYYY-MM-DD, durations, after, done/active/crit/milestone). Update in place: same spec plus update:"<section id>": changes only the layers the diagram made, keeps the team's stickies and links. Read back: describe {nodeId, format:"mermaid"}.
+DIAGRAM (FigJam): {type:"diagram", source:"flowchart LR\\n A[Start] --> B{Valid?}\\n B -->|yes| C(Done)\\n B -.->|no| A", as?:"shapes"|"stickies", name?} lays out Mermaid: flowchart (shapes [] () {} (()) [()] {{}}, edges --> --- -.-> ==> with |labels|, subgraphs → sections), stateDiagram-v2 ([*], composite states, <<choice>>), erDiagram (attributes, cardinalities), sequenceDiagram (participants, messages, notes) and gantt (YYYY-MM-DD, durations, after, done/active/crit/milestone). Update in place: same spec plus update:"<section id>": changes only the layers the diagram made, keeps the team's stickies and links. Layers never overlap: a subgraph's section moves clear of nodes outside it, and an update moves new layers off what stays (the team's stickies, nodes they moved). Read back: describe {nodeId, format:"mermaid"}.
 SLIDES files: {slides:[{name, fill?, children:[…]}, …]} or {type:"slide", …}: one 1920×1080 slide per entry, children placed with x/y or auto-layout.
 gap/padding/radius accept "var:<number variable>". MODES: modes:{"Theme":"Dark"} sets a collection's variable mode on a frame and its children.
 Example: {"name":"Card","layout":"column","w":320,"padding":24,"gap":12,"fill":"#FFFFFF","radius":16,"shadow":true,"children":[{"text":"Pro plan","size":20,"weight":600},{"text":"Everything you need","color":"#6B7280","w":"fill"},{"layout":"row","gap":8,"align":"center","children":[{"icon":"lucide:check","size":16,"color":"#16A34A"},{"text":"Unlimited projects"}]}]}
