@@ -18,41 +18,6 @@ and any other MCP client.
 <p align="center"><img src="docs/demo.gif" alt="An agent building, importing and exporting with Figma Bridge" width="720"></p>
 -->
 
-## Features
-
-- **Build whole layouts in one call** from a JSON spec: auto-layout and grid, rich text, icons, images, component sets with variants and properties, prototype links, and professional layer names (Header, Card, Title, PrimaryButton) ([naming](docs/naming.md)). The spec is checked first: CSS habits (`borderRadius`, `"16px"`, `rgb()`, `"100%"`) are converted and unknown properties come back as warnings with the right name, so nothing is silently ignored.
-- **Figma's 2026 features in the spec**: component slots (and filling them in instances), Motion animation styles with MP4/GIF/WEBM export, shaders, noise/texture/glass effects and progressive blur, OKLCH and Display P3 colors that keep their color space, variable font axes, balanced text wrap, `space-evenly`/`space-around`, min/max sizes and 3D transforms. `export_code` and token export carry them through (CSS `text-wrap`, `font-variation-settings`, 3D `transform`, `cubic-bezier()` and duration tokens). They need a recent Figma desktop app: an older one leaves them out with a warning, or reports them as unsupported.
-- **Import any website or HTML** as editable auto-layout frames, one per viewport ([details](docs/import-web.md)).
-- **Round-trip the design system**: write variables with Light/Dark modes and styles from JSON, W3C tokens or Tailwind; export them to DTCG, CSS, Tailwind v3/v4, SCSS or TypeScript ([details](docs/design-system.md)).
-- **Score and fix design system health**: token coverage, contrast, text styles, detached instances, duplicates, naming, with safe automatic fixes.
-- **Read existing designs** compactly, search every page, and reuse the file's design system.
-- **Check its own work** with screenshots, a design audit, and a pixel diff against a mockup.
-- **Hand off to your codebase**: export a frame into your project with its own components, tokens and stack (React, Next, Vue, Svelte, React Native; Tailwind, CSS modules, styled-components; shadcn, MUI, Chakra) ([details](docs/export-code.md)), plus Dev Mode annotations.
-- **Ship to Roblox**: turn a frame into native Roblox UI (ScreenGui, UIListLayout, UICorner, UIStroke, UIShadow, 9-slice panels), all in scale with professional names, as an `.rbxmx` model and a Luau script for a Roblox Studio MCP, with optional asset upload ([details](docs/roblox.md)).
-- **Figma Design, FigJam and Slides**: stickies, shapes, connectors, tables, Mermaid flowcharts laid out as diagrams, and slide decks; several files at once ([details](docs/figjam-slides.md)).
-- **200 000+ icons** through Iconify, checkpoints to roll back, and a library of reusable scripts.
-- **Zero-friction connection**: the plugin connects and reconnects on its own. Each AI command is one Ctrl+Z step, and you can cancel it from the plugin.
-
-## How it compares
-
-| | Figma Bridge | [figma-console-mcp](https://github.com/southleft/figma-console-mcp) | [Figwright](https://github.com/awdr74100/figwright) | [Figma MCP server](https://help.figma.com/hc/en-us/articles/39216419318551-Get-started-with-the-Figma-MCP-server) (official) |
-|---|---|---|---|---|
-| Setup | `npx … setup` configures every AI client found and installs the plugin | npx, a personal access token, plugin import | Plugin zip import, MCP config | OAuth (remote) or the desktop app |
-| Figma plan or seat | Any, free included | Any | Any, free included | Writing to the canvas: Full or Dev seat on a paid plan |
-| API token | Not needed (only for comments and versions) | Required | Not needed | OAuth sign-in |
-| Tools | 30 | 121 | 116 | 16 |
-| Whole layout in one call | ✓ `build` spec (auto-layout, grid, variants, prototype) | Component sets from a variant matrix | — | — |
-| Pixel diff against a mockup | ✓ `compare`, with heatmap | — | Diff against a saved baseline | — |
-| Checkpoints to roll back | ✓ | — | — | — |
-| Website or HTML → editable layers | ✓ any URL, HTML or file, several widths | — | — | Captures UI rendered in a browser |
-| Code that uses your components and tokens | ✓ React, Next, Vue, Svelte, React Native | — | ✓ | ✓ with Code Connect |
-| Token export | DTCG, CSS, Tailwind v3/v4, SCSS, TS, JSON | 10 formats | — | — |
-| FigJam and Slides | ✓ boards, Mermaid diagrams, decks | ✓ | FigJam, partly | — |
-| Figma → Roblox UI | ✓ native UI objects, `.rbxmx` + Luau, Open Cloud upload | — | — | — |
-
-Based on each project's documentation in October 2026; "—" means it isn't documented there. Corrections are welcome
-in an issue.
-
 ## Installation
 
 Requires [Node.js](https://nodejs.org) 20+ and the Figma **desktop** app.
@@ -127,6 +92,42 @@ startup_timeout_sec = 60
 | Windsurf | `~/.codeium/windsurf/mcp_config.json` |
 
 </details>
+
+## How it compares
+
+| | Figma Bridge | [figma-console-mcp](https://github.com/southleft/figma-console-mcp) | [Figwright](https://github.com/awdr74100/figwright) | [Figma MCP server](https://help.figma.com/hc/en-us/articles/39216419318551-Get-started-with-the-Figma-MCP-server) (official) |
+|---|---|---|---|---|
+| Setup | `npx … setup` configures every AI client found and installs the plugin | npx, a personal access token, plugin import (or Cloud Mode for web clients) | Plugin zip import, MCP config | OAuth (remote) or the desktop app |
+| Figma plan or seat | Any, free included | Any, free included | Any, free included | Starter plan, View or Collab seat: 6 tool calls a month. Writing to the canvas: remote server only, free during the beta |
+| API token | Not needed (only for comments and versions) | Required | Not needed | OAuth sign-in |
+| Tools | 30 | 158 (loaded in toolsets) | 147 | 16 |
+| Whole layout in one call | ✓ `build` spec (auto-layout, grid, variants, prototype) | Component sets from a variant matrix | A `batch` tool for many edits | — |
+| Pixel diff against a mockup | ✓ `compare`, with heatmap | — | Diff against a saved baseline | — |
+| Checkpoints to roll back | ✓ | — | — | — |
+| Website or HTML → editable layers | ✓ any URL, HTML or file, several widths | ✓ live site, localhost or HTML, several widths | — | Capture a web page (rolling out) |
+| Code that uses your components and tokens | ✓ React, Next, Vue, Svelte, React Native | Code Connect files and design-code parity checks | ✓ | ✓ with Code Connect |
+| Token export | DTCG, CSS, Tailwind v3/v4, SCSS, TS, JSON | 10 formats | — | — |
+| FigJam and Slides | ✓ boards, Mermaid diagrams, decks | ✓ | FigJam, partly | FigJam project plan boards (skill) |
+| Figma Motion and slots | ✓ animation styles, MP4/GIF/WEBM export, slots | ✓ | Motion (keyframes, presets), MP4/GIF/WebM export | — |
+| Figma → Roblox UI | ✓ native UI objects, `.rbxmx` + Luau, Open Cloud upload | — | — | — |
+
+Based on each project's documentation in December 2026 (the official server's tool count: October 2026); "—" means
+it isn't documented there. Corrections are welcome in an issue.
+
+## Features
+
+- **Build whole layouts in one call** from a JSON spec: auto-layout and grid, rich text, icons, images, component sets with variants and properties, prototype links, and professional layer names (Header, Card, Title, PrimaryButton) ([naming](docs/naming.md)). The spec is checked first: CSS habits (`borderRadius`, `"16px"`, `rgb()`, `"100%"`) are converted and unknown properties come back as warnings with the right name, so nothing is silently ignored.
+- **Figma's 2026 features in the spec**: component slots (and filling them in instances), Motion animation styles with MP4/GIF/WEBM export, shaders, noise/texture/glass effects and progressive blur, OKLCH and Display P3 colors that keep their color space, variable font axes, balanced text wrap, `space-evenly`/`space-around`, min/max sizes and 3D transforms. `export_code` and token export carry them through (CSS `text-wrap`, `font-variation-settings`, 3D `transform`, `cubic-bezier()` and duration tokens). They need a recent Figma desktop app: an older one leaves them out with a warning, or reports them as unsupported.
+- **Import any website or HTML** as editable auto-layout frames, one per viewport ([details](docs/import-web.md)).
+- **Round-trip the design system**: write variables with Light/Dark modes and styles from JSON, W3C tokens or Tailwind; export them to DTCG, CSS, Tailwind v3/v4, SCSS or TypeScript ([details](docs/design-system.md)).
+- **Score and fix design system health**: token coverage, contrast, text styles, detached instances, duplicates, naming, with safe automatic fixes.
+- **Read existing designs** compactly, search every page, and reuse the file's design system.
+- **Check its own work** with screenshots, a design audit, and a pixel diff against a mockup.
+- **Hand off to your codebase**: export a frame into your project with its own components, tokens and stack (React, Next, Vue, Svelte, React Native; Tailwind, CSS modules, styled-components; shadcn, MUI, Chakra) ([details](docs/export-code.md)), plus Dev Mode annotations.
+- **Ship to Roblox**: turn a frame into native Roblox UI (ScreenGui, UIListLayout, UICorner, UIStroke, UIShadow, 9-slice panels), all in scale with professional names, as an `.rbxmx` model and a Luau script for a Roblox Studio MCP, with optional asset upload ([details](docs/roblox.md)).
+- **Figma Design, FigJam and Slides**: stickies, shapes, connectors, tables, Mermaid flowcharts laid out as diagrams, and slide decks; several files at once ([details](docs/figjam-slides.md)).
+- **200 000+ icons** through Iconify, checkpoints to roll back, and a library of reusable scripts.
+- **Zero-friction connection**: the plugin connects and reconnects on its own. Each AI command is one Ctrl+Z step, and you can cancel it from the plugin.
 
 ## Usage
 
