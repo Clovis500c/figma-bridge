@@ -70,6 +70,13 @@ export function node(type: string, props: Record<string, any> = {}, children?: M
       this.width = w;
       this.height = h;
     },
+    pluginData: {} as Record<string, string>,
+    setPluginData(k: string, v: string) {
+      this.pluginData[k] = v;
+    },
+    getPluginData(k: string) {
+      return this.pluginData[k] ?? "";
+    },
     remove() {
       if (this.parent?.children) this.parent.children = this.parent.children.filter((c: MockNode) => c !== this);
       this.removed = true;

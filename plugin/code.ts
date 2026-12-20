@@ -6,6 +6,7 @@ import { audit } from "./lib/audit";
 import { build } from "./lib/build";
 import { checkpoint } from "./lib/checkpoint";
 import { componentSpecs } from "./lib/components";
+import { diagramApply, diagramRead } from "./lib/diagram";
 import { describe } from "./lib/describe";
 import { exportTree } from "./lib/export";
 import { getDesignSystem } from "./lib/design-system";
@@ -182,6 +183,8 @@ const HANDLERS: { [method: string]: Handler } = {
   motion: motion,
   export_tree: exportTree,
   component_specs: componentSpecs,
+  diagram_read: diagramRead,
+  diagram_apply: diagramApply,
   node_info: nodeInfo,
   roblox_tree: robloxTree,
   roblox_images: robloxImages,
@@ -214,6 +217,7 @@ const READ_ONLY: { [method: string]: boolean } = {
   wait_for_selection: true,
   export_tree: true,
   component_specs: true,
+  diagram_read: true,
   node_info: true,
   roblox_tree: true,
   ping: true,

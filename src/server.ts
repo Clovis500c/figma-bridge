@@ -11,6 +11,7 @@ import { iconSvg, searchIcons } from "./icons";
 import { imageInfo } from "./image";
 import { generateCode, type IrNode } from "./codegen";
 import { diagramSpec } from "./diagram";
+import { type Board, boardMermaid, planDiagramUpdate } from "./diagram-sync";
 import { buildSpecMarkdown, registerGuides, type ToolDoc, workflowMarkdown } from "./guides";
 import { exportRoblox } from "./roblox/export";
 import { diffLayer, diffTrees, fileKeyFrom, FigmaRest, type RestNode, threadComments, TOKEN_HELP } from "./rest";
@@ -152,6 +153,49 @@ function bytesPayload(bytes: Uint8Array, source: string) {
     b64: Buffer.from(bytes).toString("base64"),
     mime: info.mime,
     transcode: needsTranscode ? { maxDim: FIGMA_MAX_IMAGE_DIM } : undefined,
+  };
+}
+
+/** build {type:"diagram", update:sectionId}: changes the layers the diagram made, keeps what the team added. */
+async function updateDiagram(spec: Record<string, any>) {
+  const board = await bridge.request<Board>("diagram_read", { nodeId: String(spec.update) }, 60_000);
+  const key = spec.key ?? board.meta?.key ?? "diagram";
+  let expanded: Record<string, any>;
+  try {
+    expanded = diagramSpec({ ...spec, key, name: spec.name ?? board.name });
+  } catch (e) {
+    throw new BridgeError((e as Error).message, "BAD_ARGS");
+  }
+  const kind = expanded.diagram.kind as string;
+  const plan = planDiagramUpdate(expanded, board, { relayout: kind === "sequence" || kind === "gantt" });
+  const applied = await bridge.request<{ updated: number; removed: number }>(
+    "diagram_apply",
+    { updates: plan.updates, remove: plan.remove, grow: { id: board.id, w: expanded.w, h: expanded.h }, meta: { id: board.id, value: expanded.diagram } },
+    60_000,
+  );
+  const ids: Record<string, string> = {};
+  for (const n of board.nodes) if (n.key && !plan.remove.includes(n.id)) ids[n.key] = n.id;
+  const warnings: string[] = [];
+  let created = 0;
+  const run = async (specs: Record<string, any>[], parentId: string) => {
+    await prepareSpec(specs, "#111111");
+    const r = await bridge.request<{ created?: number; keys?: Record<string, string>; warnings?: string[] }>("build", { spec: specs, parentId, select: false }, 90_000);
+    Object.assign(ids, r.keys ?? {});
+    created += r.created ?? 0;
+    warnings.push(...(r.warnings ?? []));
+  };
+  for (const g of plan.create) await run(g.specs, g.parentId);
+  // Connectors last: their ends may be layers that were just made.
+  if (plan.connectors.length) await run(plan.connectors.map((c) => ({ ...c, from: ids[c.from] ?? c.from, to: ids[c.to] ?? c.to })), board.id);
+  return {
+    nodeId: board.id,
+    kind,
+    kept: plan.kept,
+    updated: applied.updated,
+    removed: applied.removed,
+    created,
+    teamLayersKept: plan.teamLayers,
+    ...(warnings.length ? { warnings: warnings.slice(0, 50) } : {}),
   };
 }
 
@@ -301,7 +345,7 @@ On a layer inside a component: bind:"Label" links a text to a text property (cre
 PROTOTYPE: reactions:[{trigger:"click", action:"navigate", to:"Details", transition:"smart", duration:300}] on any layer (see the prototype tool).
 SECTION: {type:"section", name, children (placed with x/y), w?, h?} (wraps its children when no size).
 FIGJAM files: {type:"sticky", text, color:"yellow"|"blue"|…|"#hex", wide?}, {type:"shape", shape:"rounded"|"square"|"ellipse"|"diamond"|"database"|"hexagon"|…, text, w, h, fill, stroke}, {type:"connector", from, to, label?, line:"elbowed"|"straight"|"curved", dashed?, endArrow?:"arrow"|"none"} (from/to: layer name, key or id; any node can set key:"a"), {type:"table", rows:[["Name","Role"],["Ada","Eng"]]}, {type:"codeBlock", code, language:"typescript"}.
-DIAGRAM (FigJam): {type:"diagram", source:"flowchart LR\\n A[Start] --> B{Valid?}\\n B -->|yes| C(Done)\\n B -.->|no| A", as?:"shapes"|"stickies", name?} lays out a Mermaid flowchart (shapes [] () {} (()) [()] {{}}, edges --> --- -.-> ==> with |labels|, subgraphs → sections).
+DIAGRAM (FigJam): {type:"diagram", source:"flowchart LR\\n A[Start] --> B{Valid?}\\n B -->|yes| C(Done)\\n B -.->|no| A", as?:"shapes"|"stickies", name?} lays out Mermaid: flowchart (shapes [] () {} (()) [()] {{}}, edges --> --- -.-> ==> with |labels|, subgraphs → sections), stateDiagram-v2 ([*], composite states, <<choice>>), erDiagram (attributes, cardinalities), sequenceDiagram (participants, messages, notes) and gantt (YYYY-MM-DD, durations, after, done/active/crit/milestone). Update in place: same spec plus update:"<section id>": changes only the layers the diagram made, keeps the team's stickies and links. Read back: describe {nodeId, format:"mermaid"}.
 SLIDES files: {slides:[{name, fill?, children:[…]}, …]} or {type:"slide", …}: one 1920×1080 slide per entry, children placed with x/y or auto-layout.
 gap/padding/radius accept "var:<number variable>". MODES: modes:{"Theme":"Dark"} sets a collection's variable mode on a frame and its children.
 Example: {"name":"Card","layout":"column","w":320,"padding":24,"gap":12,"fill":"#FFFFFF","radius":16,"shadow":true,"children":[{"text":"Pro plan","size":20,"weight":600},{"text":"Everything you need","color":"#6B7280","w":"fill"},{"layout":"row","gap":8,"align":"center","children":[{"icon":"lucide:check","size":16,"color":"#16A34A"},{"text":"Unlimited projects"}]}]}
@@ -408,6 +452,8 @@ server.registerTool(
   },
   (args) =>
     track("build", typeof (args.spec as any).name === "string" ? (args.spec as any).name : "spec", async () => {
+      const root = args.spec as Record<string, any>;
+      if (String(root.type ?? "").toLowerCase() === "diagram" && typeof root.update === "string") return ok(await updateDiagram(root));
       // Before prepareSpec, which swaps src and icon for image data and SVG markup.
       let lint: { warnings: string[] } = { warnings: [] };
       try {
@@ -428,15 +474,22 @@ server.registerTool(
     title: "Outline a node tree",
     description:
       "Compact outline of a node and its children, one line per layer: type, name, id, size, auto-layout, fills, text, font, " +
-      "styles, variables, component info. Default target: selection, else the current page. Use it before editing an existing design.",
+      "styles, variables, component info. Default target: selection, else the current page. Use it before editing an existing design. " +
+      'format:"mermaid" reads a FigJam board or section (shapes, stickies, connectors, sections) back as Mermaid.',
     inputSchema: {
       nodeId: z.string().optional(),
+      format: z.enum(["outline", "mermaid"]).optional().describe('"mermaid": a FigJam diagram as Mermaid source'),
       depth: z.number().int().min(0).max(12).optional().describe("Levels of children, default 3"),
       maxNodes: z.number().int().min(10).max(2000).optional().describe("Default 300"),
     },
   },
   (args) =>
     track("describe", args.nodeId ?? "(selection)", async () => {
+      if (args.format === "mermaid") {
+        const board = await bridge.request<Board & { truncated?: boolean }>("diagram_read", { nodeId: args.nodeId }, 60_000);
+        const m = boardMermaid(board);
+        return ok({ nodeId: board.id, name: board.name, ...m, ...(board.truncated ? { truncated: true } : {}) });
+      }
       const r = await bridge.request<{ outline: string; nodes: number; truncated: boolean }>("describe", args, 30_000);
       return plain(r.outline + (r.truncated ? `\n(truncated after ${r.nodes} layers: use a nodeId, lower depth or raise maxNodes)` : ""));
     }),

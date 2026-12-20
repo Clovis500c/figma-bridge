@@ -2991,6 +2991,8 @@
       created: ctx.count + connectors,
       ids: ctx.ids
     };
+    if (Object.keys(ctx.keys).length)
+      out.keys = ctx.keys;
     if (ctx.warnings.length)
       out.warnings = ctx.warnings.slice(0, 50);
     return out;
@@ -3181,8 +3183,12 @@
     if (type !== "slide" || parent.type !== "PAGE")
       parent.appendChild(node);
     const parentAuto = isAutoLayout(parent);
-    if (s.key !== undefined)
+    if (s.key !== undefined) {
       ctx.keys[String(s.key)] = node.id;
+      node.setPluginData("fb-key", String(s.key));
+    }
+    if (s.diagram && typeof s.diagram === "object")
+      node.setPluginData("fb-diagram", JSON.stringify(s.diagram));
     if (s.bind)
       ctx.binds.push({ node, bind: s.bind, path });
     const bindStart = ctx.binds.length;
@@ -3516,6 +3522,8 @@
         c.parent.appendChild(n);
         if (c.spec.name)
           n.name = String(c.spec.name);
+        if (c.spec.key !== undefined)
+          n.setPluginData("fb-key", String(c.spec.key));
         made++;
       } catch (e) {
         ctx.warnings.push(c.path + ": " + (e.message || e));
@@ -4877,6 +4885,118 @@
     return { components: out, truncated: list.length >= MAX_COMPONENTS };
   }
 
+  // plugin/lib/diagram.ts
+  var MAX_ITEMS = 3000;
+  function textOf(n) {
+    if (n.type === "TEXT")
+      return n.characters;
+    if (n.text && typeof n.text.characters === "string")
+      return n.text.characters;
+    return "";
+  }
+  function origin(n) {
+    const t = n.absoluteTransform;
+    return t ? [t[0][2], t[1][2]] : [n.x || 0, n.y || 0];
+  }
+  async function diagramRead(p) {
+    const root = p.nodeId ? await getNode(p.nodeId) : figma.currentPage.selection[0];
+    if (!root)
+      throw codeError("Select a section or pass nodeId", "BAD_ARGS");
+    if (!("children" in root))
+      throw codeError(root.name + " has no layers to read", "BAD_ARGS");
+    const o = origin(root);
+    const nodes = [];
+    const connectors = [];
+    const walk = async function(parent, sectionId) {
+      for (let i = 0;i < parent.children.length; i++) {
+        if (nodes.length + connectors.length >= MAX_ITEMS)
+          return;
+        const n = parent.children[i];
+        if ((nodes.length + connectors.length) % 200 === 0)
+          await breathe();
+        const key = n.getPluginData("fb-key") || undefined;
+        if (n.type === "CONNECTOR") {
+          const a = n.connectorStart;
+          const b = n.connectorEnd;
+          connectors.push({
+            id: n.id,
+            key,
+            from: a && a.endpointNodeId ? a.endpointNodeId : null,
+            to: b && b.endpointNodeId ? b.endpointNodeId : null,
+            label: textOf(n),
+            dashed: !!(n.dashPattern && n.dashPattern.length),
+            arrow: n.connectorEndStrokeCap !== "NONE",
+            startArrow: n.connectorStartStrokeCap !== "NONE"
+          });
+          continue;
+        }
+        const at = origin(n);
+        const item = { id: n.id, key, type: n.type, name: n.name, text: textOf(n), x: Math.round(at[0] - o[0]), y: Math.round(at[1] - o[1]), w: Math.round(n.width), h: Math.round(n.height) };
+        if (n.type === "SHAPE_WITH_TEXT")
+          item.shape = n.shapeType;
+        if (sectionId)
+          item.section = sectionId;
+        nodes.push(item);
+        if (n.type === "SECTION" || n.type === "GROUP" || n.type === "FRAME")
+          await walk(n, n.type === "SECTION" ? n.id : sectionId);
+      }
+    };
+    await walk(root, null);
+    let meta = null;
+    try {
+      meta = JSON.parse(root.getPluginData("fb-diagram") || "null");
+    } catch (e) {
+      meta = null;
+    }
+    return { id: root.id, name: root.name, type: root.type, w: Math.round(root.width), h: Math.round(root.height), meta, nodes, connectors, truncated: nodes.length + connectors.length >= MAX_ITEMS };
+  }
+  async function diagramApply(p) {
+    const updates = p.updates || [];
+    const removeIds = p.remove || [];
+    let updated = 0;
+    let removed = 0;
+    for (let i = 0;i < updates.length; i++) {
+      const u = updates[i];
+      const n = await figma.getNodeByIdAsync(u.id);
+      if (!n)
+        continue;
+      if (u.shape !== undefined && n.type === "SHAPE_WITH_TEXT") {
+        const shape = SHAPES[String(u.shape).toLowerCase().replace(/[^a-z]/g, "")];
+        if (shape)
+          n.shapeType = shape;
+      }
+      if (u.text !== undefined) {
+        if (n.type === "TEXT") {
+          await figma.loadFontAsync(n.fontName);
+          n.characters = String(u.text);
+        } else if (n.text)
+          await setSublayerText(n.text, u.text);
+      }
+      if (u.name !== undefined)
+        n.name = String(u.name);
+      updated++;
+    }
+    for (let i = 0;i < removeIds.length; i++) {
+      const n = await figma.getNodeByIdAsync(removeIds[i]);
+      if (n && !n.removed) {
+        n.remove();
+        removed++;
+      }
+    }
+    const g = p.grow;
+    if (g) {
+      const n = await figma.getNodeByIdAsync(g.id);
+      if (n && "resizeWithoutConstraints" in n && (g.w > n.width || g.h > n.height))
+        n.resizeWithoutConstraints(Math.max(n.width, g.w), Math.max(n.height, g.h));
+    }
+    if (p.meta) {
+      const m = await figma.getNodeByIdAsync(p.meta.id);
+      if (m)
+        m.setPluginData("fb-diagram", JSON.stringify(p.meta.value));
+    }
+    return { updated, removed };
+  }
+
   // plugin/lib/describe.ts
   async function describe2(p) {
     let targets;
@@ -5300,7 +5420,7 @@
       }
     }
     if (n.type === "TEXT") {
-      out.text = textOf(n);
+      out.text = textOf2(n);
       return out;
     }
     if ("layoutMode" in n && n.layoutMode && n.layoutMode !== "NONE") {
@@ -5341,7 +5461,7 @@
     }
     return out;
   }
-  function textOf(t) {
+  function textOf2(t) {
     const segments = t.getStyledTextSegments(["fontName", "fontSize", "fontWeight", "fills", "textDecoration", "hyperlink", "letterSpacing", "lineHeight", "textCase"]);
     return {
       autoResize: t.textAutoResize,
@@ -6002,7 +6122,7 @@
       ctx.images[h] = figma.base64Encode(bytes);
     }
     if (n.type === "TEXT") {
-      out.text = textOf2(n);
+      out.text = textOf3(n);
       return out;
     }
     if (n.layoutMode && n.layoutMode !== "NONE") {
@@ -6037,7 +6157,7 @@
     }
     return out;
   }
-  function textOf2(t) {
+  function textOf3(t) {
     const segs = t.getStyledTextSegments(["fontName", "fontSize", "fontWeight", "fills", "textDecoration", "textCase", "letterSpacing", "lineHeight"]);
     return {
       characters: t.characters,
@@ -6559,6 +6679,8 @@
     motion,
     export_tree: exportTree,
     component_specs: componentSpecs,
+    diagram_read: diagramRead,
+    diagram_apply: diagramApply,
     node_info: nodeInfo,
     roblox_tree: robloxTree,
     roblox_images: robloxImages,
@@ -6587,6 +6709,7 @@
     wait_for_selection: true,
     export_tree: true,
     component_specs: true,
+    diagram_read: true,
     node_info: true,
     roblox_tree: true,
     ping: true

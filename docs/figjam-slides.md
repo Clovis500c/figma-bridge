@@ -30,7 +30,7 @@ conversation. Calls to different files run in parallel.
 
 ### Diagrams
 
-`{type:"diagram", source}` turns a Mermaid flowchart into shapes and connectors, laid out in layers, inside a section:
+`{type:"diagram", source}` turns Mermaid into FigJam layers inside a section. Flowcharts, state diagrams and ER diagrams become shapes and connectors laid out in layers; sequence diagrams become participants, lifelines and messages; gantt charts a timeline of bars.
 
 ```json
 {
@@ -47,6 +47,27 @@ conversation. Calls to different files run in parallel.
 - `as:"stickies"` uses stickies instead of shapes; `line` sets the connector style.
 
 Layers come from the longest path; crossings are reduced by barycenter ordering, and cycles are allowed.
+
+The other diagram types:
+
+- `stateDiagram-v2`: `[*]` becomes a start dot or an end ring, `A --> B : event` a labelled transition, `state "Long name" as A` and `A : description` set the label, `state X { … }` is a nested section with its own start and end, `<<choice>>` a diamond. Notes are skipped.
+- `erDiagram`: each entity is a box listing its attributes (`id: string PK`); relationships keep their label and cardinality, such as `places (1 → 0..*)`, dashed when non-identifying (`..`).
+- `sequenceDiagram`: `participant`/`actor` (with `as` labels), messages (`->>`, `-->>` dashed, `->`, `-->` without an arrow head) and `Note over A,B`. `loop`, `alt`, `opt` and `activate` only frame messages: they are left out.
+- `gantt`: `section`, tasks as `Name :[tags,] [id,] start, end-or-duration` with dates in `YYYY-MM-DD`, durations like `5d`, `2w` or `4h`, `after id`, and `done`, `active`, `crit` and `milestone` colors.
+
+### Updating a diagram the team has worked on
+
+Build the same diagram with `update` set to its section id:
+
+```json
+{ "type": "diagram", "update": "12:345", "source": "flowchart LR\n  A([Cart]) --> B{Signed in?}\n  B -->|yes| C[Pay]" }
+```
+
+Every layer a diagram makes has a key (`diagram:B`, `diagram:edge:A->B`), stored on the layer. An update compares the new source with those keys: it rewords and reshapes the layers that changed, removes the nodes and edges that left the source, and adds the new ones. Layers the team moved stay where they are, and stickies, notes and connectors the team added have no key, so they are never touched. A layer the team renamed keeps its name. Sequence diagrams and gantt charts are laid out again, since their places follow from their order; the team's own layers still stay. The section grows when the diagram needs more room, never shrinks.
+
+### Reading a board back as Mermaid
+
+`describe {nodeId, format:"mermaid"}` reads a section or a whole board back as Mermaid: shapes, stickies and connected text become nodes (shape types map to Mermaid brackets), connectors become edges with their labels, dashes and directions, and sections become subgraphs. A built sequence diagram reads back as a sequence diagram, with the team's renamed participants and reworded messages. A gantt chart reads back as the source it was built from. Hand-drawn boards work too: their ids come from the text.
 
 ## Slides
 

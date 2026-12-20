@@ -21,7 +21,7 @@ const KNOWN = new Set([
   "wide", "author", "shape", "from", "to", "label", "line", "dashed", "startArrow", "endArrow", "fromMagnet", "toMagnet",
   "header", "headerFill", "code", "language",
   // diagram
-  "source", "mermaid", "as",
+  "source", "mermaid", "as", "update", "diagram",
 ]);
 
 const SPAN_KEYS = new Set(["text", "font", "weight", "size", "color", "fill", "decoration", "case", "link"]);

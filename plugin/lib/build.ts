@@ -142,6 +142,7 @@ export async function build(p: any, _timeoutMs?: number, requestId?: string) {
     created: ctx.count + connectors,
     ids: ctx.ids,
   };
+  if (Object.keys(ctx.keys).length) out.keys = ctx.keys;
   if (ctx.warnings.length) out.warnings = ctx.warnings.slice(0, 50);
   return out;
 }
@@ -329,7 +330,12 @@ async function createNode(s: any, parent: BaseNode & ChildrenMixin, ctx: Ctx, pa
   // Slides live in the slide grid, where createSlide puts them.
   if (type !== "slide" || parent.type !== "PAGE") parent.appendChild(node);
   const parentAuto = isAutoLayout(parent);
-  if (s.key !== undefined) ctx.keys[String(s.key)] = node.id;
+  if (s.key !== undefined) {
+    ctx.keys[String(s.key)] = node.id;
+    // Diagrams find their own layers again by key when they are updated.
+    node.setPluginData("fb-key", String(s.key));
+  }
+  if (s.diagram && typeof s.diagram === "object") node.setPluginData("fb-diagram", JSON.stringify(s.diagram));
   if (s.bind) ctx.binds.push({ node: node, bind: s.bind, path: path });
   const bindStart = ctx.binds.length;
 
@@ -641,6 +647,7 @@ async function createConnectors(ctx: Ctx): Promise<number> {
       const n = await createConnector(c.spec, ends[0], ends[1]);
       c.parent.appendChild(n);
       if (c.spec.name) n.name = String(c.spec.name);
+      if (c.spec.key !== undefined) n.setPluginData("fb-key", String(c.spec.key));
       made++;
     } catch (e) {
       ctx.warnings.push(c.path + ": " + ((e as Error).message || e));

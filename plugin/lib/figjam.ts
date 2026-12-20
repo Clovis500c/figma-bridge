@@ -60,7 +60,7 @@ export async function createSticky(s: any): Promise<StickyNode> {
   return n;
 }
 
-const SHAPES: { [name: string]: ShapeWithTextNode["shapeType"] } = {
+export const SHAPES: { [name: string]: ShapeWithTextNode["shapeType"] } = {
   square: "SQUARE",
   rect: "SQUARE",
   rectangle: "SQUARE",
