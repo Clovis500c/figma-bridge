@@ -13,7 +13,7 @@ import { generateCode, type IrNode } from "./codegen";
 import { diagramSpec } from "./diagram";
 import { buildSpecMarkdown, registerGuides, type ToolDoc, workflowMarkdown } from "./guides";
 import { exportRoblox } from "./roblox/export";
-import { diffTrees, fileKeyFrom, FigmaRest, threadComments, TOKEN_HELP } from "./rest";
+import { diffLayer, diffTrees, fileKeyFrom, FigmaRest, type RestNode, threadComments, TOKEN_HELP } from "./rest";
 import type { FigmaComponent } from "./project/connect";
 import { planConnectExport, planProjectExport, writeMapAdditions, writePlan } from "./project/plan";
 import { normalizeTokens } from "./tokens";
@@ -1138,15 +1138,29 @@ server.registerTool(
     description:
       'Safety net for edits. action "save": copies nodeIds (default: selection) to a "⟲ Bridge checkpoints" page and returns a checkpointId. ' +
       '"restore": puts the saved copies back in place of the current layers (id, default "latest"; restored layers get new ids). ' +
-      '"list": saved checkpoints. "delete": removes one (id) or all (id:"all", also removes the page).',
+      '"list": saved checkpoints. "delete": removes one (id) or all (id:"all", also removes the page). ' +
+      '"diff": what changed since the checkpoint (id, default "latest"): layers added, removed and changed (text, size, position, fill, stroke, radius, opacity, gap, padding, font, visibility, type), matched by name path. No token needed; for saved Figma versions use versions diff.',
     inputSchema: {
-      action: z.enum(["save", "restore", "list", "delete"]),
+      action: z.enum(["save", "restore", "list", "delete", "diff"]),
       nodeIds: z.array(z.string()).optional(),
       id: z.string().optional(),
       label: z.string().optional().describe("Short note, e.g. 'before dark mode'"),
     },
   },
-  (args) => track("checkpoint", `${args.action} ${args.id ?? args.label ?? ""}`, async () => ok(await bridge.request("checkpoint", args, 60_000))),
+  (args) =>
+    track("checkpoint", `${args.action} ${args.id ?? args.label ?? ""}`, async () => {
+      if (args.action !== "diff") return ok(await bridge.request("checkpoint", args, 60_000));
+      const r = await bridge.request<{ checkpointId: string; label: string; savedAt: string; items: { name: string; id: string; before: RestNode; after: RestNode | null }[] }>("checkpoint", args, 120_000);
+      return ok({
+        checkpointId: r.checkpointId,
+        label: r.label || undefined,
+        savedAt: r.savedAt,
+        layers: r.items.map((it) => {
+          if (!it.after) return { name: it.name, id: it.id, deleted: true };
+          return { name: it.name, id: it.id, ...diffLayer(it.before, it.after) };
+        }),
+      });
+    }),
 );
 
 server.registerTool(

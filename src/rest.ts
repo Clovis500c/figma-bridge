@@ -149,6 +149,16 @@ export interface RestNode {
   characters?: string;
   absoluteBoundingBox?: { x: number; y: number; width: number; height: number } | null;
   fills?: { type: string; visible?: boolean; color?: { r: number; g: number; b: number; a: number } }[];
+  strokes?: { type: string; visible?: boolean; color?: { r: number; g: number; b: number; a: number } }[];
+  strokeWeight?: number;
+  cornerRadius?: number;
+  opacity?: number;
+  itemSpacing?: number;
+  paddingTop?: number;
+  paddingRight?: number;
+  paddingBottom?: number;
+  paddingLeft?: number;
+  style?: { fontFamily?: string; fontWeight?: number; fontSize?: number };
   children?: RestNode[];
 }
 
@@ -180,7 +190,12 @@ export interface LayerChange {
 
 const hex = (c: { r: number; g: number; b: number; a: number }) =>
   "#" + [c.r, c.g, c.b].map((v) => Math.round(v * 255).toString(16).padStart(2, "0")).join("").toUpperCase() + (c.a < 0.999 ? Math.round(c.a * 255).toString(16).padStart(2, "0").toUpperCase() : "");
-const fillsOf = (n: RestNode) => (n.fills ?? []).filter((f) => f.visible !== false).map((f) => (f.type === "SOLID" && f.color ? hex(f.color) : f.type.toLowerCase())).join(",");
+const paintsOf = (list: RestNode["fills"]) => (list ?? []).filter((f) => f.visible !== false).map((f) => (f.type === "SOLID" && f.color ? hex(f.color) : f.type.toLowerCase())).join(",");
+const fillsOf = (n: RestNode) => paintsOf(n.fills);
+const ROUNDABLE = /^(FRAME|RECTANGLE|COMPONENT|COMPONENT_SET|INSTANCE)$/;
+const num = (v: number | undefined) => (v === undefined ? "" : String(Math.round(v * 100) / 100));
+const paddingOf = (n: RestNode) => (n.paddingTop === undefined && n.paddingLeft === undefined ? "" : [n.paddingTop, n.paddingRight, n.paddingBottom, n.paddingLeft].map((v) => num(v ?? 0)).join(" "));
+const fontOf = (n: RestNode) => (n.style ? [n.style.fontFamily, n.style.fontWeight, n.style.fontSize !== undefined ? `${num(n.style.fontSize)}px` : undefined].filter((x) => x !== undefined).join(" ") : "");
 
 /** Layers by name path ("Card/Title", "Card/Title #2" for duplicates), skipping the root's own name. */
 function flatten(root: RestNode, prefix: string, out: Map<string, RestNode>) {
@@ -194,12 +209,48 @@ function flatten(root: RestNode, prefix: string, out: Map<string, RestNode>) {
   }
 }
 
+const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
+const topOnly = (paths: string[]) => paths.filter((p) => !paths.some((q) => q !== p && p.startsWith(`${q}/`)));
+
+/**
+ * A removed and an added layer under the same parent, of the same type, are one renamed layer when the old one sat
+ * at the same place or was a text layer named after its old text (Figma renames those as the text changes).
+ * Returns the "after" layers keyed by their old paths, children of renamed layers included.
+ */
+function pairRenames(a: Map<string, RestNode>, b: Map<string, RestNode>): Map<string, RestNode> {
+  const removed = topOnly([...a.keys()].filter((p) => !b.has(p)));
+  const added = topOnly([...b.keys()].filter((p) => !a.has(p)));
+  const renames = new Map<string, string>();
+  for (const r of removed) {
+    const old = a.get(r)!;
+    const at = old.absoluteBoundingBox;
+    const hit = added.find((q) => {
+      if (renames.has(q) || parentOf(q) !== parentOf(r)) return false;
+      const now = b.get(q)!;
+      if (now.type !== old.type) return false;
+      if (old.type === "TEXT" && old.characters !== undefined && old.name === old.characters.slice(0, old.name.length) && old.name.length > 0) return true;
+      const nb = now.absoluteBoundingBox;
+      return !!at && !!nb && Math.abs(at.x - nb.x) <= 1 && Math.abs(at.y - nb.y) <= 1;
+    });
+    if (hit) renames.set(hit, r);
+  }
+  if (!renames.size) return b;
+  const out = new Map<string, RestNode>();
+  for (const [path, n] of b) {
+    let key = path;
+    for (const [q, r] of renames) if (path === q || path.startsWith(`${q}/`)) key = r + path.slice(q.length);
+    out.set(key, n);
+  }
+  return out;
+}
+
 /** Added, removed and changed layers between two versions of the same subtree, matched by name path. */
 export function diffTrees(before: RestNode, after: RestNode, max = 200) {
   const a = new Map<string, RestNode>();
-  const b = new Map<string, RestNode>();
+  const b0 = new Map<string, RestNode>();
   flatten(before, "", a);
-  flatten(after, "", b);
+  flatten(after, "", b0);
+  const b = pairRenames(a, b0);
   const added: LayerChange[] = [];
   const removed: LayerChange[] = [];
   const changed: LayerChange[] = [];
@@ -209,6 +260,7 @@ export function diffTrees(before: RestNode, after: RestNode, max = 200) {
     const old = a.get(path);
     if (!old) continue;
     const c: string[] = [];
+    if (old.name !== now.name) c.push(`renamed "${old.name}" → "${now.name}"`);
     if (old.type !== now.type) c.push(`type ${old.type} → ${now.type}`);
     if ((old.visible ?? true) !== (now.visible ?? true)) c.push(now.visible === false ? "hidden" : "shown");
     if ((old.characters ?? "") !== (now.characters ?? "")) c.push(`text "${(old.characters ?? "").slice(0, 60)}" → "${(now.characters ?? "").slice(0, 60)}"`);
@@ -219,6 +271,18 @@ export function diffTrees(before: RestNode, after: RestNode, max = 200) {
       if (Math.abs(ob.x - nb.x) > 0.5 || Math.abs(ob.y - nb.y) > 0.5) c.push(`moved ${Math.round(nb.x - ob.x)}, ${Math.round(nb.y - ob.y)}`);
     }
     if (fillsOf(old) !== fillsOf(now)) c.push(`fill ${fillsOf(old) || "none"} → ${fillsOf(now) || "none"}`);
+    const stroke = (n: RestNode) => (paintsOf(n.strokes) ? `${paintsOf(n.strokes)} ${num(n.strokeWeight)}`.trim() : "");
+    // Each pair is compared only when both sides know the property (older REST payloads may lack some).
+    const pairs: [string, string, string][] = [
+      ["stroke", stroke(old), stroke(now)],
+      // The REST API leaves out a zero radius.
+      ["radius", num(old.cornerRadius ?? (ROUNDABLE.test(old.type) ? 0 : undefined)), num(now.cornerRadius ?? (ROUNDABLE.test(now.type) ? 0 : undefined))],
+      ["opacity", num(old.opacity ?? 1), num(now.opacity ?? 1)],
+      ["gap", num(old.itemSpacing), num(now.itemSpacing)],
+      ["padding", paddingOf(old), paddingOf(now)],
+      ["font", fontOf(old), fontOf(now)],
+    ];
+    for (const [label, a, b] of pairs) if (a !== b && (a || label === "stroke") && (b || label === "stroke")) c.push(`${label} ${a || "none"} → ${b || "none"}`);
     if (c.length) changed.push({ path, type: now.type, id: now.id, changes: c });
   }
   // A moved parent moves its children: only report the topmost move.
@@ -235,4 +299,10 @@ export function diffTrees(before: RestNode, after: RestNode, max = 200) {
     changed: cleaned.slice(0, max),
     truncated: addedTop.length > max || removedTop.length > max || cleaned.length > max,
   };
+}
+
+/** A saved layer against the same layer now: the layer itself is compared too, under its saved name. */
+export function diffLayer(before: RestNode, after: RestNode, max = 200) {
+  const d = diffTrees({ ...before, children: [before] }, { ...after, children: [{ ...after, name: before.name }] }, max);
+  return { ...(after.name !== before.name ? { renamed: `${before.name} → ${after.name}` } : {}), ...d };
 }

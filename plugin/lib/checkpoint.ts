@@ -1,5 +1,6 @@
-// Checkpoints: copies of layers kept on a dedicated page, restorable later.
-import { codeError, getNode } from "./util";
+// Checkpoints: copies of layers kept on a dedicated page, restorable later, and comparable with the
+// layers as they are now (diff: the server matches both trees by name path).
+import { breathe, codeError, getNode } from "./util";
 
 const PAGE_NAME = "⟲ Bridge checkpoints";
 const KEY = "bridge-checkpoint";
@@ -49,7 +50,8 @@ export async function checkpoint(p: any) {
   if (action === "list") return list();
   if (action === "restore") return restore(p);
   if (action === "delete") return remove(p);
-  throw codeError('Unknown checkpoint action "' + action + '" (save, list, restore, delete)', "BAD_ARGS");
+  if (action === "diff") return diff(p);
+  throw codeError('Unknown checkpoint action "' + action + '" (save, list, restore, delete, diff)', "BAD_ARGS");
 }
 
 async function save(p: any) {
@@ -154,4 +156,94 @@ async function remove(p: any) {
     found.page.remove();
   }
   return { deleted: p.id };
+}
+
+const MAX_SNAPSHOT = 5000;
+const WEIGHTS: [RegExp, number][] = [
+  [/thin|hairline/i, 100],
+  [/extra ?light|ultra ?light/i, 200],
+  [/light/i, 300],
+  [/semi ?bold|demi ?bold/i, 600],
+  [/extra ?bold|ultra ?bold/i, 800],
+  [/black|heavy/i, 900],
+  [/bold/i, 700],
+  [/medium/i, 500],
+];
+
+function paints(list: any): any[] | undefined {
+  if (!list || list === figma.mixed) return undefined;
+  return list.map(function (pt: any) {
+    const out: any = { type: pt.type, visible: pt.visible };
+    if (pt.type === "SOLID") out.color = { r: pt.color.r, g: pt.color.g, b: pt.color.b, a: pt.opacity === undefined ? 1 : pt.opacity };
+    return out;
+  });
+}
+
+/** The tree in the shape of the REST API's nodes, positions relative to the root. */
+async function snapshot(root: SceneNode): Promise<any> {
+  let count = 0;
+  const origin = position(root);
+  const walk = async function (n: any): Promise<any> {
+    if (++count > MAX_SNAPSHOT) return null;
+    if (count % 200 === 0) await breathe();
+    const at = position(n);
+    const out: any = { id: n.id, name: n.name, type: n.type, visible: n.visible, absoluteBoundingBox: { x: at[0] - origin[0], y: at[1] - origin[1], width: n.width, height: n.height } };
+    if ("opacity" in n) out.opacity = n.opacity;
+    const fills = paints(n.fills);
+    if (fills) out.fills = fills;
+    const strokes = paints(n.strokes);
+    if (strokes && strokes.length) {
+      out.strokes = strokes;
+      if (typeof n.strokeWeight === "number") out.strokeWeight = n.strokeWeight;
+    }
+    if (typeof n.cornerRadius === "number") out.cornerRadius = n.cornerRadius;
+    if (n.layoutMode && n.layoutMode !== "NONE") {
+      out.itemSpacing = n.itemSpacing;
+      out.paddingTop = n.paddingTop;
+      out.paddingRight = n.paddingRight;
+      out.paddingBottom = n.paddingBottom;
+      out.paddingLeft = n.paddingLeft;
+    }
+    if (n.type === "TEXT") {
+      out.characters = n.characters;
+      const style: any = {};
+      if (n.fontName !== figma.mixed) {
+        style.fontFamily = n.fontName.family;
+        const w = WEIGHTS.filter(function (x) {
+          return x[0].test(n.fontName.style);
+        })[0];
+        style.fontWeight = w ? w[1] : 400;
+      }
+      if (n.fontSize !== figma.mixed) style.fontSize = n.fontSize;
+      out.style = style;
+    }
+    if ("children" in n) {
+      out.children = [];
+      for (let i = 0; i < n.children.length; i++) {
+        const c = await walk(n.children[i]);
+        if (c) out.children.push(c);
+      }
+    }
+    return out;
+  };
+  return walk(root);
+}
+
+function position(n: any): number[] {
+  const t = n.absoluteTransform;
+  return t ? [t[0][2], t[1][2]] : [n.x || 0, n.y || 0];
+}
+
+async function diff(p: any) {
+  const found = await find(String(p.id || "latest"));
+  const meta = metaOf(found.holder);
+  const items: any[] = [];
+  const kids = found.holder.children.slice();
+  for (let i = 0; i < kids.length; i++) {
+    const copy = kids[i];
+    const item: Item = JSON.parse(copy.getPluginData(KEY) || "{}");
+    const now = item.orig ? ((await figma.getNodeByIdAsync(item.orig)) as SceneNode | null) : null;
+    items.push({ name: item.name || copy.name, id: item.orig, before: await snapshot(copy), after: now && !now.removed ? await snapshot(now) : null });
+  }
+  return { checkpointId: meta.id, label: meta.label, savedAt: new Date(meta.at).toISOString(), items: items };
 }

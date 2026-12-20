@@ -52,10 +52,20 @@ The diff compares the layer trees of both versions, matching layers by their nam
 duplicates):
 
 - **added** and **removed** list the topmost layers that appear or disappear (their children aren't repeated);
-- **changed** lists text, size, position, fill, visibility and type changes. A moved group isn't repeated for each
-  child.
+- **changed** lists renames, text, size, position, fill, stroke, radius, opacity, gap, padding, font, visibility and
+  type changes. A moved group isn't repeated for each child.
+
+A removed and an added layer under the same parent, of the same type, count as one renamed layer when the old one
+sat at the same place, or was a text layer named after its text (Figma renames those as the text changes).
 
 The scope is `nodeId`, else the current page of the connected file, else every page.
+
+### Without a token: checkpoint diff
+
+`checkpoint {action: "diff", id}` compares a checkpoint (default: the latest) with the same layers now, in the
+plugin, with the same report as above for each saved layer (`deleted: true` when the layer is gone, `renamed` when
+its name changed). Save one before a change (`checkpoint {action: "save", label: "before dark mode"}`), then ask
+what changed since.
 
 ## Rate limits and errors
 

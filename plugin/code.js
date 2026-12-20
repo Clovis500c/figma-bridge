@@ -4338,7 +4338,9 @@
       return restore(p);
     if (action === "delete")
       return remove(p);
-    throw codeError('Unknown checkpoint action "' + action + '" (save, list, restore, delete)', "BAD_ARGS");
+    if (action === "diff")
+      return diff(p);
+    throw codeError('Unknown checkpoint action "' + action + '" (save, list, restore, delete, diff)', "BAD_ARGS");
   }
   async function save(p) {
     let nodes = [];
@@ -4447,6 +4449,100 @@
       found.page.remove();
     }
     return { deleted: p.id };
+  }
+  var MAX_SNAPSHOT = 5000;
+  var WEIGHTS3 = [
+    [/thin|hairline/i, 100],
+    [/extra ?light|ultra ?light/i, 200],
+    [/light/i, 300],
+    [/semi ?bold|demi ?bold/i, 600],
+    [/extra ?bold|ultra ?bold/i, 800],
+    [/black|heavy/i, 900],
+    [/bold/i, 700],
+    [/medium/i, 500]
+  ];
+  function paints(list) {
+    if (!list || list === figma.mixed)
+      return;
+    return list.map(function(pt) {
+      const out = { type: pt.type, visible: pt.visible };
+      if (pt.type === "SOLID")
+        out.color = { r: pt.color.r, g: pt.color.g, b: pt.color.b, a: pt.opacity === undefined ? 1 : pt.opacity };
+      return out;
+    });
+  }
+  async function snapshot2(root) {
+    let count = 0;
+    const origin = position(root);
+    const walk = async function(n) {
+      if (++count > MAX_SNAPSHOT)
+        return null;
+      if (count % 200 === 0)
+        await breathe();
+      const at = position(n);
+      const out = { id: n.id, name: n.name, type: n.type, visible: n.visible, absoluteBoundingBox: { x: at[0] - origin[0], y: at[1] - origin[1], width: n.width, height: n.height } };
+      if ("opacity" in n)
+        out.opacity = n.opacity;
+      const fills = paints(n.fills);
+      if (fills)
+        out.fills = fills;
+      const strokes = paints(n.strokes);
+      if (strokes && strokes.length) {
+        out.strokes = strokes;
+        if (typeof n.strokeWeight === "number")
+          out.strokeWeight = n.strokeWeight;
+      }
+      if (typeof n.cornerRadius === "number")
+        out.cornerRadius = n.cornerRadius;
+      if (n.layoutMode && n.layoutMode !== "NONE") {
+        out.itemSpacing = n.itemSpacing;
+        out.paddingTop = n.paddingTop;
+        out.paddingRight = n.paddingRight;
+        out.paddingBottom = n.paddingBottom;
+        out.paddingLeft = n.paddingLeft;
+      }
+      if (n.type === "TEXT") {
+        out.characters = n.characters;
+        const style = {};
+        if (n.fontName !== figma.mixed) {
+          style.fontFamily = n.fontName.family;
+          const w = WEIGHTS3.filter(function(x) {
+            return x[0].test(n.fontName.style);
+          })[0];
+          style.fontWeight = w ? w[1] : 400;
+        }
+        if (n.fontSize !== figma.mixed)
+          style.fontSize = n.fontSize;
+        out.style = style;
+      }
+      if ("children" in n) {
+        out.children = [];
+        for (let i = 0;i < n.children.length; i++) {
+          const c = await walk(n.children[i]);
+          if (c)
+            out.children.push(c);
+        }
+      }
+      return out;
+    };
+    return walk(root);
+  }
+  function position(n) {
+    const t = n.absoluteTransform;
+    return t ? [t[0][2], t[1][2]] : [n.x || 0, n.y || 0];
+  }
+  async function diff(p) {
+    const found = await find(String(p.id || "latest"));
+    const meta = metaOf(found.holder);
+    const items = [];
+    const kids = found.holder.children.slice();
+    for (let i = 0;i < kids.length; i++) {
+      const copy = kids[i];
+      const item = JSON.parse(copy.getPluginData(KEY) || "{}");
+      const now = item.orig ? await figma.getNodeByIdAsync(item.orig) : null;
+      items.push({ name: item.name || copy.name, id: item.orig, before: await snapshot2(copy), after: now && !now.removed ? await snapshot2(now) : null });
+    }
+    return { checkpointId: meta.id, label: meta.label, savedAt: new Date(meta.at).toISOString(), items };
   }
 
   // plugin/lib/components.ts
@@ -5680,7 +5776,7 @@
     const tree = await walk2(node, null, ctx);
     return { tree, images: ctx.images, nodes: ctx.count, truncated: ctx.truncated, fileName: figma.root.name };
   }
-  function paints(list) {
+  function paints2(list) {
     if (!list || list === figma.mixed)
       return [];
     const out = [];
@@ -5751,9 +5847,9 @@
       out.render = { x: round(rb.x - box.x), y: round(rb.y - box.y), w: round(rb.width), h: round(rb.height) };
     }
     if ("fills" in n)
-      out.fills = paints(n.fills);
+      out.fills = paints2(n.fills);
     if ("strokes" in n && n.strokes.length) {
-      out.strokes = paints(n.strokes);
+      out.strokes = paints2(n.strokes);
       out.strokeWeight = n.strokeWeight === figma.mixed ? round(n.strokeTopWeight || 1) : round(n.strokeWeight);
       out.strokeAlign = n.strokeAlign;
       if (n.dashPattern && n.dashPattern.length)
