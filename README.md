@@ -110,20 +110,31 @@ startup_timeout_sec = 60
 | FigJam and Slides | ✓ boards, Mermaid diagrams, decks | ✓ | FigJam, partly | FigJam project plan boards (skill) |
 | Figma Motion and slots | ✓ animation styles, MP4/GIF/WEBM export, slots | ✓ | Motion (keyframes, presets), MP4/GIF/WebM export | — |
 | Figma → Roblox UI | ✓ native UI objects, `.rbxmx` + Luau, Open Cloud upload | — | — | — |
+| Figma stays responsive during long jobs | ✓ scripts and builds yield on their own: creating 2,000 layers freezes the canvas 485 ms at most ([numbers](docs/performance.md)) | — | Long reads yield every ~40 ms | — |
+| Vector drawing | ✓ SVG paths or points, text on a path, variable-width, brush and dynamic strokes, pattern fills | SVG import | ✓ paths, text on a path, brushes, patterns | SVG upload |
+| Mermaid in FigJam | ✓ flowchart, state, ER, sequence, gantt; updated in place keeping the team's additions; read back as Mermaid | ✓ six types, redraw in place, read back | — | ✓ six types |
+| Code Connect and design-code parity | ✓ generated files, coverage, drift, parity per variant | ✓ | — | Mapping and suggestions |
+| Tokens edited in code back into Figma | ✓ `design_tokens sync`: renames by id, aliases, prune | ✓ | — | — |
+| What changed since… | ✓ a checkpoint (no token) or a version | ✓ a version | ✓ a saved baseline | — |
+| Component docs | ✓ Markdown per component with tokens per variant and a changelog | ✓ | — | — |
 
 Based on each project's documentation in December 2026 (the official server's tool count: October 2026); "—" means
 it isn't documented there. Corrections are welcome in an issue.
 
 ## Features
 
+- **Fewer, more powerful tools**: 30 tools, each doing a whole job (a layout, a token sync, a code export), so their definitions take about 12,600 tokens of each request instead of loading 150 small ones, and the server instructions stay under 2,000 characters.
+- **Figma doesn't freeze**: long scripts and builds give Figma the hand back on their own, every few dozen milliseconds, and report their progress ([numbers](docs/performance.md)).
 - **Build whole layouts in one call** from a JSON spec: auto-layout and grid, rich text, icons, images, component sets with variants and properties, prototype links, and professional layer names (Header, Card, Title, PrimaryButton) ([naming](docs/naming.md)). The spec is checked first: CSS habits (`borderRadius`, `"16px"`, `rgb()`, `"100%"`) are converted and unknown properties come back as warnings with the right name, so nothing is silently ignored.
 - **Figma's 2026 features in the spec**: component slots (and filling them in instances), Motion animation styles with MP4/GIF/WEBM export, shaders, noise/texture/glass effects and progressive blur, OKLCH and Display P3 colors that keep their color space, variable font axes, balanced text wrap, `space-evenly`/`space-around`, min/max sizes and 3D transforms. `export_code` and token export carry them through (CSS `text-wrap`, `font-variation-settings`, 3D `transform`, `cubic-bezier()` and duration tokens). They need a recent Figma desktop app: an older one leaves them out with a warning, or reports them as unsupported.
+- **Draw**: editable vectors from SVG path data or a list of points (smooth curves included), text on a path, and Figma Draw strokes (variable width, brushes, hand-drawn wobble) and pattern fills.
 - **Import any website or HTML** as editable auto-layout frames, one per viewport ([details](docs/import-web.md)).
-- **Round-trip the design system**: write variables with Light/Dark modes and styles from JSON, W3C tokens or Tailwind; export them to DTCG, CSS, Tailwind v3/v4, SCSS or TypeScript ([details](docs/design-system.md)).
+- **Round-trip the design system**: write variables with Light/Dark modes and styles from JSON, W3C tokens or Tailwind; export them to DTCG, CSS, Tailwind v3/v4, SCSS or TypeScript, and sync changes made in code back into Figma: renames by id, new values and aliases, deletions only when asked ([details](docs/design-system.md)).
 - **Score and fix design system health**: token coverage, contrast, text styles, detached instances, duplicates, naming, with safe automatic fixes.
 - **Read existing designs** compactly, search every page, and reuse the file's design system.
 - **Check its own work** with screenshots, a design audit, and a pixel diff against a mockup.
-- **Hand off to your codebase**: export a frame into your project with its own components, tokens and stack (React, Next, Vue, Svelte, React Native; Tailwind, CSS modules, styled-components; shadcn, MUI, Chakra) ([details](docs/export-code.md)), plus Dev Mode annotations.
+- **Hand off to your codebase**: export a frame into your project with its own components, tokens and stack (React, Next, Vue, Svelte, React Native; Tailwind, CSS modules, styled-components; shadcn, MUI, Chakra) ([details](docs/export-code.md)), plus Dev Mode annotations. Link components with Code Connect and check design-code parity per variant ([details](docs/code-connect.md)), and generate component docs with a changelog from the version history.
+- **See what changed**: since a checkpoint (no token needed) or between versions, layer by layer: text, size, fill, stroke, radius, padding, gap, font, renames.
 - **Ship to Roblox**: turn a frame into native Roblox UI (ScreenGui, UIListLayout, UICorner, UIStroke, UIShadow, 9-slice panels), all in scale with professional names, as an `.rbxmx` model and a Luau script for a Roblox Studio MCP, with optional asset upload ([details](docs/roblox.md)).
 - **Figma Design, FigJam and Slides**: stickies, shapes, connectors, tables, Mermaid diagrams (flowchart, state, ER, sequence, gantt) updated in place without losing the team's additions and read back as Mermaid, and slide decks; several files at once ([details](docs/figjam-slides.md)).
 - **200 000+ icons** through Iconify, checkpoints to roll back, and a library of reusable scripts.
@@ -155,25 +166,25 @@ To reopen the plugin later, use **Ctrl+Alt+P** or the **Figma Bridge** button in
 
 | Tool | Purpose |
 |---|---|
-| `build` | Create a layout in one call: grid, rich text, variants, slots, effects, shaders, animations, reactions; FigJam boards and diagrams; slides |
+| `build` | Create a layout in one call: grid, rich text, variants, slots, effects, shaders, animations, reactions, vectors; FigJam boards and Mermaid diagrams (updated in place); slides |
 | `motion` | Figma Motion: list animation styles, apply or remove them, set timeline length, export the animation to MP4, GIF or WEBM |
 | `import_web` | Rebuild a website or HTML as editable layers, one frame per viewport |
 | `run_script` | Run any Figma Plugin API code |
-| `describe` | Compact outline of existing layers |
+| `describe` | Compact outline of existing layers; a FigJam board as Mermaid |
 | `find` | Search layers on every page by name, text, type, style or component |
 | `get_design_system` | Local styles, variables and components; shaders and Motion animation styles on request |
-| `design_tokens` | Write variables (with modes) and styles from JSON, W3C tokens or Tailwind, durations and easings included; export them to DTCG, CSS, Tailwind, SCSS or TS |
+| `design_tokens` | Write variables (with modes) and styles from JSON, W3C tokens or Tailwind, durations and easings included; export them to DTCG, CSS, Tailwind, SCSS or TS; sync code-side changes back |
 | `audit` | Lint layers, score the design system's health, and apply safe fixes |
 | `screenshot` | Export a layer to an image (optionally shown to the agent) |
 | `compare` | Pixel-diff a layer against a reference image, with a heatmap |
 | `wait_for_selection` | Ask the user to select layers and wait for it |
 | `prototype` | Link frames (click, hover, transitions) and set flow starting points |
 | `annotate` | Add, list or clear Dev Mode annotations |
-| `export_code` | Export a frame to code; with `projectPath`, code that uses the project's components and tokens |
+| `export_code` | Export a frame to code; with `projectPath`, code that uses the project's components and tokens; Code Connect and parity; component docs |
 | `export_roblox` | Export a frame to Roblox UI in scale: `.rbxmx`, a Luau builder script and PNG assets, optionally uploaded |
 | `insert_icon` · `search_icons` | Iconify icons as editable vectors |
 | `place_image` · `import_svg` | Images from disk or URL, SVG as vectors |
-| `checkpoint` | Save layers and restore them later |
+| `checkpoint` | Save layers, restore them, or list what changed since |
 | `snippets` | Reusable script functions (`lib.name()` in scripts) |
 | `get_context` · `get_css` · `list_fonts` | File info, generated CSS, installed fonts with their variable axes |
 | `comments` · `versions` | Optional, with a Figma token: read, post and answer comments; version history and diffs ([setup](docs/rest.md)) |
